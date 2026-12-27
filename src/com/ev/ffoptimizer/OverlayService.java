@@ -55,12 +55,18 @@ public class OverlayService extends Service {
             Color.rgb(0, 229, 160), Color.rgb(255, 140, 0),
             Color.rgb(0, 184, 255), Color.rgb(176, 96, 255)
     };
+    // Device mode scales the overlay: Low = slower secondary updates,
+    // longer FPS window, FPS-only pill; Mid = balanced; High = fast.
+    private int deviceMode = DeviceMode.MID;
+
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable ticker = new Runnable() {
         @Override
         public void run() {
             updateSecondary();
-            handler.postDelayed(this, 3000); // light: secondary values every 3s
+            // Secondary values: Low 5s, Mid 3s, High 2s.
+            handler.postDelayed(this, deviceMode == DeviceMode.LOW ? 5000
+                    : deviceMode == DeviceMode.MID ? 3000 : 2000);
         }
     };
 
@@ -87,7 +93,13 @@ public class OverlayService extends Service {
                     }
                     fpsWindowFrames++;
                     long elapsed = frameTimeNanos - fpsWindowStartNanos;
-                    if (elapsed >= 500_000_000L) {
+                    // FPS window: Low ~1 s (steadier, half the redraws),
+                    // Mid ~500 ms, High ~250 ms (fastest reading).
+                    long windowNanos = deviceMode == DeviceMode.LOW
+                            ? 1_000_000_000L
+                            : deviceMode == DeviceMode.MID
+                                    ? 500_000_000L : 250_000_000L;
+                    if (elapsed >= windowNanos) {
                         currentFps = Math.round(
                                 fpsWindowFrames * 1_000_000_000f / elapsed);
                         fpsWindowStartNanos = frameTimeNanos;
@@ -222,12 +234,13 @@ public class OverlayService extends Service {
     private void applyPillSettings() {
         if (pill == null || pillLp == null) return;
         SharedPreferences prefs = getSharedPreferences("ff_optimizer", MODE_PRIVATE);
+        deviceMode = DeviceMode.effectiveMode(this);
         int pos = prefs.getInt("overlay_pos", 0);
         int size = prefs.getInt("overlay_size", 0);
         int accentIdx = Math.max(0, Math.min(ACCENTS.length - 1,
                 prefs.getInt("accent", 0)));
         accentColor = ACCENTS[accentIdx];
-        boolean large = size == 1;
+        boolean large = size == 1 && deviceMode != DeviceMode.LOW;
         pill.setTextSize(large ? 18 : 14);
         pill.setPadding(dp(large ? 14 : 10), dp(large ? 9 : 6),
                 dp(large ? 14 : 10), dp(large ? 9 : 6));
@@ -284,7 +297,9 @@ public class OverlayService extends Service {
             String fpsText = currentFps >= 0
                     ? String.format(Locale.US, "FPS %d", currentFps)
                     : "FPS …";
-            String newText = freePct >= 0
+            // Low-end pill is FPS-only: shorter text, less drawing.
+            String newText = deviceMode == DeviceMode.LOW ? fpsText
+                    : freePct >= 0
                     ? String.format(Locale.US,
                             "%s  ·  RAM %d%%  ·  %.0f°C", fpsText, freePct, tempC)
                     : fpsText;

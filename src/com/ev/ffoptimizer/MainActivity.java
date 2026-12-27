@@ -81,8 +81,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.lang.ref.WeakReference;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadPoolExecutor;
 
 public class MainActivity extends Activity {
 
@@ -187,7 +187,7 @@ public class MainActivity extends Activity {
     private EditText gameSearch;
     private LinearLayout gameListBox;
     private Button gameShowMore;
-    private int gameShown = 30;
+    private int gameShown = pageSize();
     private final List<AppEntry> gameEntries = new ArrayList<>();
     private boolean gamesLoaded = false;
     private final List<Button> tabButtons = new ArrayList<>();
@@ -199,8 +199,11 @@ public class MainActivity extends Activity {
     // decoded app icons + background loading + placeholder + stale-load
     // guard, reused by Games, App Manager and Bloatware lists.
     private static final LruCache<String, Bitmap> ICON_CACHE = createIconCache();
-    private static final ExecutorService ICON_EXECUTOR =
-            Executors.newFixedThreadPool(3, r -> {
+    private static final int ICON_CACHE_FULL_KB = ICON_CACHE.maxSize();
+    // ThreadPoolExecutor (not a fixed pool) so device mode can scale icon
+    // loading threads: Low 1, Mid 2, High 3.
+    private static final ThreadPoolExecutor ICON_EXECUTOR =
+            (ThreadPoolExecutor) Executors.newFixedThreadPool(3, r -> {
                 Thread t = new Thread(r, "icon-loader");
                 t.setDaemon(true);
                 // Background priority: icon work must never compete with a game.
@@ -223,6 +226,13 @@ public class MainActivity extends Activity {
     private int selectedTab = 0;
 
     private Button primaryBtn;
+    private TextView deviceModeStatus;
+    private TextView deviceModeTips;
+    private final List<Button> deviceModeButtons = new ArrayList<>();
+    private int detectedMode = DeviceMode.MID;
+    private int selectedMode = DeviceMode.AUTO;
+    private int effectiveMode = DeviceMode.MID;
+    private long lastMonitorUpdateMs = 0;
     private Switch gamePrioritySwitch;
     private TextView gamePriorityStatus;
     private Button ffBatteryBtn;
@@ -292,7 +302,13 @@ public class MainActivity extends Activity {
         sensDpi = Math.max(320, Math.min(640, prefs.getInt("sens_dpi",
                 getResources().getDisplayMetrics().densityDpi)));
         cleanupOldAutoBoostSchedule();
+        detectedMode = DeviceMode.detectedMode(this);
+        selectedMode = DeviceMode.selectedMode(this);
+        effectiveMode = DeviceMode.effectiveMode(this);
+        gameShown = pageSize();
+        applyIconLimits();
         buildUi();
+        updateDeviceModeUi();
         refreshDevice();
         updateRamUi();
         updateProblemUi();
@@ -663,6 +679,9 @@ public class MainActivity extends Activity {
         rlp.setMargins(0, dp(10), 0, 0);
         deviceCard.addView(refresh, rlp);
         refresh.setOnClickListener(view -> refreshDevice());
+
+        // ---- Low / Mid / High end device mode ----
+        buildDeviceModeCard(root);
 
         // ---- Optimizer ----
         LinearLayout optCard = card(root);
@@ -1153,7 +1172,7 @@ public class MainActivity extends Activity {
         long totalStorage = stat.getTotalBytes();
 
         float freePct = mi.totalMem > 0 ? (float) mi.availMem / mi.totalMem : 0f;
-        gauge.setPercent(freePct, true);
+        gauge.setPercent(freePct, effectiveMode != DeviceMode.LOW);
         gaugeSub.setText(fmtBytes(mi.availMem) + " free  /  " + fmtBytes(mi.totalMem) + " total");
         refreshBatteryCard();
 
@@ -1405,6 +1424,21 @@ public class MainActivity extends Activity {
                 }
             }
         } catch (Exception ignored) {}
+        if (effectiveMode != DeviceMode.HIGH) {
+            try {
+                StatFs stat = new StatFs(Environment.getDataDirectory().getPath());
+                long free = stat.getAvailableBytes();
+                long minFree = effectiveMode == DeviceMode.LOW
+                        ? 2L * 1073741824L : 1L * 1073741824L;
+                if (free < minFree) {
+                    warnings.add("⚠ Storage is low (" + fmtBytes(free)
+                            + " free). Phones lag and stutter when storage "
+                            + "is nearly full — keep at least "
+                            + (effectiveMode == DeviceMode.LOW ? "2 GB" : "1 GB")
+                            + " free.");
+                }
+            } catch (Exception ignored) {}
+        }
         return warnings;
     }
 
@@ -1524,6 +1558,10 @@ public class MainActivity extends Activity {
                     + "this app's own work, so the game gets the CPU. (No overclock "
                     + "— Android does not allow that without root.)");
             for (String w : performanceWarnings()) appendLog(w);
+            appendLog("📱 Device mode: " + DeviceMode.name(effectiveMode)
+                    + (selectedMode == DeviceMode.AUTO
+                            ? " (auto-detected)" : " (your choice)") + ". "
+                    + modeBoostNote());
             if (priority) {
                 if (launchAfter && ffPkg == null) {
                     appendLog("⚠ Free Fire was not found on this phone. "
@@ -1540,15 +1578,17 @@ public class MainActivity extends Activity {
             }
 
             // 1. Close background processes of other launchable user apps.
-            //    Game Priority does a second pass after a short settle, to
-            //    catch apps that restarted during the first pass.
+            //    Low-end and Game Priority do a second pass after a short
+            //    settle, to catch apps that restarted during the first pass.
+            //    Mid/High one-click boost is a single, quicker pass.
             int sent = 0;
             try {
                 sent = killBackgroundAppsPass();
                 appendLog(sent + " background apps were asked to close. "
                         + "(Free Fire, Settings, keyboard and phone app were not touched.)");
-                if (priority) {
-                    try { Thread.sleep(700); } catch (InterruptedException ignored) {}
+                if (priority || effectiveMode == DeviceMode.LOW) {
+                    try { Thread.sleep(effectiveMode == DeviceMode.LOW ? 700 : 400); }
+                    catch (InterruptedException ignored) {}
                     int second = killBackgroundAppsPass();
                     appendLog("Second pass: " + second
                             + " background apps asked to close again, so nothing "
@@ -2336,10 +2376,18 @@ public class MainActivity extends Activity {
         v.setOnTouchListener((view, event) -> {
             if (event.getAction() == MotionEvent.ACTION_DOWN) {
                 view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-                view.animate().scaleX(0.97f).scaleY(0.97f).setDuration(80).start();
+                if (effectiveMode != DeviceMode.LOW) {
+                    view.animate().scaleX(0.97f).scaleY(0.97f)
+                            .setDuration(effectiveMode == DeviceMode.MID ? 50 : 80)
+                            .start();
+                }
             } else if (event.getAction() == MotionEvent.ACTION_UP
                     || event.getAction() == MotionEvent.ACTION_CANCEL) {
-                view.animate().scaleX(1f).scaleY(1f).setDuration(120).start();
+                if (effectiveMode != DeviceMode.LOW) {
+                    view.animate().scaleX(1f).scaleY(1f)
+                            .setDuration(effectiveMode == DeviceMode.MID ? 80 : 120)
+                            .start();
+                }
             }
             return false;
         });
@@ -2374,10 +2422,18 @@ public class MainActivity extends Activity {
             boolean vis = i == idx;
             scrolls[i].setVisibility(vis ? View.VISIBLE : View.GONE);
             if (vis) {
-                scrolls[i].setAlpha(0f);
-                scrolls[i].setTranslationY(dp(12));
-                scrolls[i].animate().alpha(1f).translationY(0)
-                        .setDuration(200).start();
+                if (effectiveMode == DeviceMode.LOW) {
+                    scrolls[i].animate().cancel();
+                    scrolls[i].setAlpha(1f);
+                    scrolls[i].setTranslationY(0);
+                } else {
+                    scrolls[i].setAlpha(0f);
+                    scrolls[i].setTranslationY(
+                            dp(effectiveMode == DeviceMode.MID ? 6 : 12));
+                    scrolls[i].animate().alpha(1f).translationY(0)
+                            .setDuration(effectiveMode == DeviceMode.MID ? 120 : 200)
+                            .start();
+                }
             }
         }
         if (idx == 2) refreshDevice();
@@ -2395,6 +2451,175 @@ public class MainActivity extends Activity {
                 b.setTypeface(Typeface.DEFAULT);
             }
         }
+    }
+
+    // ---------- Low / Mid / High end device mode ----------
+
+    /** Rows per page in the Games list, by device mode. */
+    private int pageSize() {
+        return effectiveMode == DeviceMode.LOW ? 15
+                : effectiveMode == DeviceMode.MID ? 24 : 30;
+    }
+
+    /** Icon cache + loader threads scaled by device mode. */
+    private void applyIconLimits() {
+        try {
+            int threads = effectiveMode == DeviceMode.LOW ? 1
+                    : effectiveMode == DeviceMode.MID ? 2 : 3;
+            int cacheKb = effectiveMode == DeviceMode.LOW
+                    ? Math.max(512, ICON_CACHE_FULL_KB / 4)
+                    : effectiveMode == DeviceMode.MID
+                            ? Math.max(768, ICON_CACHE_FULL_KB / 2)
+                            : ICON_CACHE_FULL_KB;
+            // Pool resize order matters: raise max before core, lower
+            // core before max, or ThreadPoolExecutor throws.
+            if (threads > ICON_EXECUTOR.getMaximumPoolSize()) {
+                ICON_EXECUTOR.setMaximumPoolSize(threads);
+                ICON_EXECUTOR.setCorePoolSize(threads);
+            } else {
+                ICON_EXECUTOR.setCorePoolSize(threads);
+                ICON_EXECUTOR.setMaximumPoolSize(threads);
+            }
+            ICON_CACHE.resize(cacheKb);
+        } catch (Exception ignored) {}
+    }
+
+    private String deviceClassText() {
+        double gb = DeviceMode.totalRamBytes(this) / 1073741824.0;
+        String specs = String.format(Locale.US, "%.1f GB RAM, %d cores",
+                gb, DeviceMode.cores())
+                + (DeviceMode.isLowRamDevice(this)
+                        ? ", Android low-RAM device" : "");
+        return "Detected: " + DeviceMode.name(detectedMode)
+                + " (" + specs + ")";
+    }
+
+    private String modeBoostNote() {
+        switch (effectiveMode) {
+            case DeviceMode.LOW:
+                return "Stronger two-pass boost, lighter overlay, no "
+                        + "animations. In Free Fire use Graphics: Smooth, "
+                        + "High FPS: High (Normal if it still lags/heats), "
+                        + "Shadow / High Res / Effects: Off.";
+            case DeviceMode.HIGH:
+                return "Full animations and fast overlay. In Free Fire you "
+                        + "can try Graphics: Standard/Ultra and High FPS: "
+                        + "High/Ultra, and set the phone refresh rate to max "
+                        + "— only suggestions, lower them if it heats up.";
+            default:
+                return "Balanced boost and overlay. In Free Fire use "
+                        + "Graphics: Smooth, High FPS: High, Shadow / "
+                        + "High Res: Off, Effects: Low/Off.";
+        }
+    }
+
+    private String modeTipsText() {
+        switch (effectiveMode) {
+            case DeviceMode.LOW:
+                return "🐢 Low-end smooth gameplay tips:\n"
+                        + "• Free Fire: Graphics Smooth\n"
+                        + "• High FPS: High — if it still lags or heats, "
+                        + "use Normal. Steady FPS beats a big number.\n"
+                        + "• Shadow, High Res, Effects: Off · "
+                        + "Performance Mode: On\n"
+                        + "• Keep at least 2 GB storage free\n"
+                        + "• Do not play while charging; remove the cover "
+                        + "if it heats\n"
+                        + "• Tap ONE-CLICK BOOST (or Game Priority) before "
+                        + "every session";
+            case DeviceMode.HIGH:
+                return "🚀 High-end gameplay tips:\n"
+                        + "• Phone display: set refresh rate to max "
+                        + "(90/120 Hz if supported)\n"
+                        + "• Free Fire: Graphics Standard/Ultra, "
+                        + "High FPS: High/Ultra (suggestions — lower if "
+                        + "it heats)\n"
+                        + "• Shadow: Off (enemies are easier to see)\n"
+                        + "• Game Priority + FPS overlay for steady frames";
+            default:
+                return "⚖ Mid-end balanced gameplay tips:\n"
+                        + "• Free Fire: Graphics Smooth "
+                        + "(try Standard if the phone stays cool)\n"
+                        + "• High FPS: High\n"
+                        + "• Shadow, High Res: Off · Effects: Low/Off\n"
+                        + "• Keep at least 1 GB storage free\n"
+                        + "• Boost before long sessions; cool the phone "
+                        + "if FPS drops";
+        }
+    }
+
+    private void buildDeviceModeCard(LinearLayout root) {
+        LinearLayout c = card(root);
+        sectionTitle(c, "📱 Device Mode — Low / Mid / High",
+                "Separate settings for each phone class. Auto detects from "
+                        + "RAM and CPU cores; or pick a mode yourself. "
+                        + "One-click boost and Game Priority follow it.");
+        deviceModeStatus = text("", 14, TEXT, true);
+        deviceModeStatus.setPadding(dp(2), dp(10), dp(2), 0);
+        c.addView(deviceModeStatus);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(0, dp(10), 0, 0);
+        String[] labels = {"Auto", "🐢 Low", "⚖ Mid", "🚀 High"};
+        int[] values = {DeviceMode.AUTO, DeviceMode.LOW,
+                DeviceMode.MID, DeviceMode.HIGH};
+        deviceModeButtons.clear();
+        for (int i = 0; i < labels.length; i++) {
+            Button b = chip(labels[i]);
+            final int value = values[i];
+            b.setOnClickListener(view -> setDeviceMode(value));
+            deviceModeButtons.add(b);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) lp.setMargins(dp(6), 0, 0, 0);
+            row.addView(b, lp);
+        }
+        c.addView(row);
+        LinearLayout tipsBox = new LinearLayout(this);
+        tipsBox.setOrientation(LinearLayout.VERTICAL);
+        tipsBox.setBackground(rounded(CARD2, 14, BORDER, 1));
+        tipsBox.setPadding(dp(14), dp(12), dp(14), dp(12));
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.setMargins(0, dp(10), 0, 0);
+        deviceModeTips = text("", 13, TEXT, false);
+        tipsBox.addView(deviceModeTips);
+        c.addView(tipsBox, tlp);
+    }
+
+    private void setDeviceMode(int value) {
+        selectedMode = value;
+        prefs.edit().putInt(DeviceMode.PREF_KEY, value).apply();
+        effectiveMode = value == DeviceMode.AUTO ? detectedMode : value;
+        applyIconLimits();
+        gameShown = pageSize();
+        if (gamesLoaded) renderGames();
+        lastMonitorUpdateMs = 0;
+        updateDeviceModeUi();
+        refreshDevice();
+        // Re-apply mode pill settings if the overlay is running.
+        if (OverlayService.running) startOverlayService();
+        Toast.makeText(this, "Device mode: "
+                + DeviceMode.name(effectiveMode)
+                + (value == DeviceMode.AUTO ? " (auto)" : ""),
+                Toast.LENGTH_SHORT).show();
+    }
+
+    private void updateDeviceModeUi() {
+        if (deviceModeStatus != null) {
+            deviceModeStatus.setText(deviceClassText()
+                    + "\nActive mode: " + DeviceMode.name(effectiveMode)
+                    + (selectedMode == DeviceMode.AUTO
+                            ? " (auto-detected)" : " (your choice)"));
+            deviceModeStatus.setTextColor(accent);
+        }
+        int[] values = {DeviceMode.AUTO, DeviceMode.LOW,
+                DeviceMode.MID, DeviceMode.HIGH};
+        for (int i = 0; i < deviceModeButtons.size() && i < values.length; i++) {
+            styleChip(deviceModeButtons.get(i), values[i] == selectedMode);
+        }
+        if (deviceModeTips != null) deviceModeTips.setText(modeTipsText());
     }
 
     // ---------- Gaming Mode ----------
@@ -3256,6 +3481,14 @@ public class MainActivity extends Activity {
     private void updateMonitorValues(ActivityManager.MemoryInfo mi,
                                      long freeStorage, long totalStorage) {
         if (monitorVals.isEmpty()) return;
+        // Monitor throttle by device mode (Low 5s, Mid 3s, High live),
+        // so monitoring itself never adds lag on a weak phone.
+        long nowMs = System.currentTimeMillis();
+        long minGap = effectiveMode == DeviceMode.LOW ? 5000
+                : effectiveMode == DeviceMode.MID ? 3000 : 0;
+        if (minGap > 0 && lastMonitorUpdateMs > 0
+                && nowMs - lastMonitorUpdateMs < minGap) return;
+        lastMonitorUpdateMs = nowMs;
         Intent batt = registerReceiver(null,
                 new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
         if (batt != null) {
@@ -3416,7 +3649,7 @@ public class MainActivity extends Activity {
         gameSearch.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int a, int b, int d) {}
             @Override public void onTextChanged(CharSequence s, int a, int b, int d) {
-                gameShown = 30;
+                gameShown = pageSize();
                 renderGames();
             }
             @Override public void afterTextChanged(Editable e) {}
@@ -3430,7 +3663,7 @@ public class MainActivity extends Activity {
         mlp.setMargins(0, dp(8), 0, 0);
         c.addView(gameShowMore, mlp);
         gameShowMore.setOnClickListener(view -> {
-            gameShown += 30;
+            gameShown += pageSize();
             renderGames();
         });
         if (!gamesLoaded) {
@@ -3624,8 +3857,12 @@ public class MainActivity extends Activity {
         for (ScrollView sc : scrolls) if (sc != null) sc.setVisibility(View.GONE);
         licensesScroll.setVisibility(View.VISIBLE);
         licensesScroll.scrollTo(0, 0);
-        licensesScroll.setAlpha(0f);
-        licensesScroll.animate().alpha(1f).setDuration(200).start();
+        if (effectiveMode == DeviceMode.LOW) {
+            licensesScroll.setAlpha(1f);
+        } else {
+            licensesScroll.setAlpha(0f);
+            licensesScroll.animate().alpha(1f).setDuration(200).start();
+        }
     }
 
     @Override

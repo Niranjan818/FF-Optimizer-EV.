@@ -64,9 +64,10 @@ public class OverlayService extends Service {
         @Override
         public void run() {
             updateSecondary();
-            // Secondary values: Low 5s, Mid 3s, High 2s.
-            handler.postDelayed(this, deviceMode == DeviceMode.LOW ? 5000
-                    : deviceMode == DeviceMode.MID ? 3000 : 2000);
+            // Secondary values, extra light in v16: Low 8s, Mid 6s,
+            // High 4s. RAM/temp change slowly; checking less = less lag.
+            handler.postDelayed(this, deviceMode == DeviceMode.LOW ? 8000
+                    : deviceMode == DeviceMode.MID ? 6000 : 4000);
         }
     };
 
@@ -93,12 +94,13 @@ public class OverlayService extends Service {
                     }
                     fpsWindowFrames++;
                     long elapsed = frameTimeNanos - fpsWindowStartNanos;
-                    // FPS window: Low ~1 s (steadier, half the redraws),
-                    // Mid ~500 ms, High ~250 ms (fastest reading).
+                    // FPS window, longer in v16 for every mode so the
+                    // pill redraws rarely: Low 1.5 s, Mid 1 s, High
+                    // 0.75 s. Steadier reading, less work over the game.
                     long windowNanos = deviceMode == DeviceMode.LOW
-                            ? 1_000_000_000L
+                            ? 1_500_000_000L
                             : deviceMode == DeviceMode.MID
-                                    ? 500_000_000L : 250_000_000L;
+                                    ? 1_000_000_000L : 750_000_000L;
                     if (elapsed >= windowNanos) {
                         currentFps = Math.round(
                                 fpsWindowFrames * 1_000_000_000f / elapsed);
@@ -240,10 +242,12 @@ public class OverlayService extends Service {
         int accentIdx = Math.max(0, Math.min(ACCENTS.length - 1,
                 prefs.getInt("accent", 0)));
         accentColor = ACCENTS[accentIdx];
+        // Smaller pill by default in v16 (less area redrawn over the
+        // game); Large still available, Low always uses Small.
         boolean large = size == 1 && deviceMode != DeviceMode.LOW;
-        pill.setTextSize(large ? 18 : 14);
-        pill.setPadding(dp(large ? 14 : 10), dp(large ? 9 : 6),
-                dp(large ? 14 : 10), dp(large ? 9 : 6));
+        pill.setTextSize(large ? 16 : 12.5f);
+        pill.setPadding(dp(large ? 12 : 8), dp(large ? 7 : 4),
+                dp(large ? 12 : 8), dp(large ? 7 : 4));
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(Color.argb(190, 7, 11, 16));
         bg.setCornerRadius(dp(999));

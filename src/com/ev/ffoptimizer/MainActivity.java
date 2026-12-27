@@ -39,6 +39,7 @@ import android.os.Process;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.StatFs;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.Editable;
 import android.util.DisplayMetrics;
@@ -228,6 +229,7 @@ public class MainActivity extends Activity {
     private Button primaryBtn;
     private TextView deviceModeStatus;
     private TextView deviceModeTips;
+    private TextView lagFixTips;
     private final List<Button> deviceModeButtons = new ArrayList<>();
     private int detectedMode = DeviceMode.MID;
     private int selectedMode = DeviceMode.AUTO;
@@ -485,7 +487,7 @@ public class MainActivity extends Activity {
                 return;
             }
             ValueAnimator a = ValueAnimator.ofFloat(percent, target);
-            a.setDuration(800);
+            a.setDuration(350); // v16: shorter = less lag, all modes
             a.setInterpolator(new DecelerateInterpolator());
             a.addUpdateListener(v -> {
                 percent = (Float) v.getAnimatedValue();
@@ -682,6 +684,7 @@ public class MainActivity extends Activity {
 
         // ---- Low / Mid / High end device mode ----
         buildDeviceModeCard(root);
+        buildLagFixCard(root);
 
         // ---- Optimizer ----
         LinearLayout optCard = card(root);
@@ -764,7 +767,8 @@ public class MainActivity extends Activity {
         });
         TextView gpNote = text("Game Priority: two-pass background-app close, this app trims its own "
                 + "cache/icons and stops its animations, DND + longer screen timeout if permitted, "
-                + "FPS overlay auto-starts if permitted, then Free Fire launches last.\n"
+                + "FPS overlay auto-starts if permitted (turn it OFF in HUD for the "
+                + "smoothest game), then Free Fire launches last.\n"
                 + "Honest limit: Android does not let one app raise another app's CPU priority "
                 + "without root. This frees RAM/CPU and stops interruptions instead — no fake "
                 + "FPS or performance-percentage claims.", 12, MUTED, false);
@@ -1424,21 +1428,39 @@ public class MainActivity extends Activity {
                 }
             }
         } catch (Exception ignored) {}
-        if (effectiveMode != DeviceMode.HIGH) {
-            try {
-                StatFs stat = new StatFs(Environment.getDataDirectory().getPath());
-                long free = stat.getAvailableBytes();
-                long minFree = effectiveMode == DeviceMode.LOW
-                        ? 2L * 1073741824L : 1L * 1073741824L;
-                if (free < minFree) {
-                    warnings.add("⚠ Storage is low (" + fmtBytes(free)
-                            + " free). Phones lag and stutter when storage "
-                            + "is nearly full — keep at least "
-                            + (effectiveMode == DeviceMode.LOW ? "2 GB" : "1 GB")
-                            + " free.");
-                }
-            } catch (Exception ignored) {}
-        }
+        try {
+            StatFs stat = new StatFs(Environment.getDataDirectory().getPath());
+            long free = stat.getAvailableBytes();
+            long minFree = effectiveMode == DeviceMode.LOW
+                    ? 2L * 1073741824L : 1L * 1073741824L;
+            if (free < minFree) {
+                warnings.add("⚠ Storage is low (" + fmtBytes(free)
+                        + " free). Phones lag and stutter when storage "
+                        + "is nearly full — keep at least "
+                        + (effectiveMode == DeviceMode.LOW ? "2 GB" : "1 GB")
+                        + " free.");
+            }
+        } catch (Exception ignored) {}
+        try {
+            String net = networkType();
+            if ("No connection".equals(net)) {
+                warnings.add("⚠ No network connection — Free Fire will "
+                        + "lag/disconnect. Check Wi-Fi or mobile data.");
+            } else if ("Mobile data".equals(net)) {
+                warnings.add("ℹ On mobile data: ping lag is network, not "
+                        + "graphics. Stable 5 GHz Wi-Fi usually feels "
+                        + "smoother; pause downloads while playing.");
+            }
+        } catch (Exception ignored) {}
+        try {
+            long uptimeDays = SystemClock.elapsedRealtime()
+                    / (24L * 60L * 60L * 1000L);
+            if (uptimeDays >= 3) {
+                warnings.add("ℹ Phone has not restarted in " + uptimeDays
+                        + " days. A restart before a long session often "
+                        + "clears little lag on every phone class.");
+            }
+        } catch (Exception ignored) {}
         return warnings;
     }
 
@@ -1474,6 +1496,9 @@ public class MainActivity extends Activity {
     private void trimOwnResources() {
         ICON_CACHE.evictAll();
         synchronized (ICON_WAITERS) { ICON_WAITERS.clear(); }
+        // Drop queued (not yet started) icon work so nothing of ours
+        // runs while the game launches.
+        try { ICON_EXECUTOR.getQueue().clear(); } catch (Exception ignored) {}
         runOnUiThread(() -> {
             if (fpsRunning) stopFpsTest(true);
             View[] animated = {gauge, primaryBtn, optimizeBtn, openFfBtn,
@@ -1578,22 +1603,22 @@ public class MainActivity extends Activity {
             }
 
             // 1. Close background processes of other launchable user apps.
-            //    Low-end and Game Priority do a second pass after a short
-            //    settle, to catch apps that restarted during the first pass.
-            //    Mid/High one-click boost is a single, quicker pass.
+            //    v16: EVERY mode and every boost does a second pass after
+            //    a settle (longer on Low), to catch apps that restarted
+            //    during the first pass — little lag often comes from those.
+            trimOwnResources();
             int sent = 0;
             try {
                 sent = killBackgroundAppsPass();
                 appendLog(sent + " background apps were asked to close. "
                         + "(Free Fire, Settings, keyboard and phone app were not touched.)");
-                if (priority || effectiveMode == DeviceMode.LOW) {
-                    try { Thread.sleep(effectiveMode == DeviceMode.LOW ? 700 : 400); }
-                    catch (InterruptedException ignored) {}
-                    int second = killBackgroundAppsPass();
-                    appendLog("Second pass: " + second
-                            + " background apps asked to close again, so nothing "
-                            + "restarted is left competing with the game.");
-                }
+                try { Thread.sleep(effectiveMode == DeviceMode.LOW ? 900
+                        : effectiveMode == DeviceMode.MID ? 600 : 450); }
+                catch (InterruptedException ignored) {}
+                int second = killBackgroundAppsPass();
+                appendLog("Second pass: " + second
+                        + " background apps asked to close again, so nothing "
+                        + "restarted is left competing with the game.");
                 appendLog("Note: if messaging apps like WhatsApp / Instagram close, "
                         + "notifications may come late until you open them again.");
             } catch (Exception e) {
@@ -2377,15 +2402,15 @@ public class MainActivity extends Activity {
             if (event.getAction() == MotionEvent.ACTION_DOWN) {
                 view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                 if (effectiveMode != DeviceMode.LOW) {
-                    view.animate().scaleX(0.97f).scaleY(0.97f)
-                            .setDuration(effectiveMode == DeviceMode.MID ? 50 : 80)
+                    view.animate().scaleX(0.98f).scaleY(0.98f)
+                            .setDuration(effectiveMode == DeviceMode.MID ? 40 : 60)
                             .start();
                 }
             } else if (event.getAction() == MotionEvent.ACTION_UP
                     || event.getAction() == MotionEvent.ACTION_CANCEL) {
                 if (effectiveMode != DeviceMode.LOW) {
                     view.animate().scaleX(1f).scaleY(1f)
-                            .setDuration(effectiveMode == DeviceMode.MID ? 80 : 120)
+                            .setDuration(effectiveMode == DeviceMode.MID ? 60 : 90)
                             .start();
                 }
             }
@@ -2429,9 +2454,9 @@ public class MainActivity extends Activity {
                 } else {
                     scrolls[i].setAlpha(0f);
                     scrolls[i].setTranslationY(
-                            dp(effectiveMode == DeviceMode.MID ? 6 : 12));
+                            dp(effectiveMode == DeviceMode.MID ? 3 : 6));
                     scrolls[i].animate().alpha(1f).translationY(0)
-                            .setDuration(effectiveMode == DeviceMode.MID ? 120 : 200)
+                            .setDuration(effectiveMode == DeviceMode.MID ? 80 : 140)
                             .start();
                 }
             }
@@ -2457,20 +2482,21 @@ public class MainActivity extends Activity {
 
     /** Rows per page in the Games list, by device mode. */
     private int pageSize() {
-        return effectiveMode == DeviceMode.LOW ? 15
-                : effectiveMode == DeviceMode.MID ? 24 : 30;
+        // v16: smaller pages = fewer rows/icons built at once.
+        return effectiveMode == DeviceMode.LOW ? 12
+                : effectiveMode == DeviceMode.MID ? 18 : 24;
     }
 
     /** Icon cache + loader threads scaled by device mode. */
     private void applyIconLimits() {
         try {
             int threads = effectiveMode == DeviceMode.LOW ? 1
-                    : effectiveMode == DeviceMode.MID ? 2 : 3;
+                    : effectiveMode == DeviceMode.MID ? 1 : 2;
             int cacheKb = effectiveMode == DeviceMode.LOW
-                    ? Math.max(512, ICON_CACHE_FULL_KB / 4)
+                    ? Math.max(384, ICON_CACHE_FULL_KB / 6)
                     : effectiveMode == DeviceMode.MID
-                            ? Math.max(768, ICON_CACHE_FULL_KB / 2)
-                            : ICON_CACHE_FULL_KB;
+                            ? Math.max(512, ICON_CACHE_FULL_KB / 3)
+                            : Math.max(768, ICON_CACHE_FULL_KB / 2);
             // Pool resize order matters: raise max before core, lower
             // core before max, or ThreadPoolExecutor throws.
             if (threads > ICON_EXECUTOR.getMaximumPoolSize()) {
@@ -2502,12 +2528,12 @@ public class MainActivity extends Activity {
                         + "High FPS: High (Normal if it still lags/heats), "
                         + "Shadow / High Res / Effects: Off.";
             case DeviceMode.HIGH:
-                return "Full animations and fast overlay. In Free Fire you "
+                return "Light animations and light overlay. In Free Fire you "
                         + "can try Graphics: Standard/Ultra and High FPS: "
                         + "High/Ultra, and set the phone refresh rate to max "
                         + "— only suggestions, lower them if it heats up.";
             default:
-                return "Balanced boost and overlay. In Free Fire use "
+                return "Two-pass balanced boost and light overlay. In Free Fire use "
                         + "Graphics: Smooth, High FPS: High, Shadow / "
                         + "High Res: Off, Effects: Low/Off.";
         }
@@ -2620,6 +2646,51 @@ public class MainActivity extends Activity {
             styleChip(deviceModeButtons.get(i), values[i] == selectedMode);
         }
         if (deviceModeTips != null) deviceModeTips.setText(modeTipsText());
+        if (lagFixTips != null) lagFixTips.setText(lagFixText());
+    }
+
+    /** Concise per-mode lag-fix tips (v16). */
+    private String lagFixText() {
+        String common = "\n• FPS overlay OFF = smoothest. If you use it, "
+                + "keep Small size — it is extra light now\n"
+                + "• Restart the phone if it has not restarted in days\n"
+                + "• Pause downloads/updates; stable Wi-Fi beats weak data\n"
+                + "• Do not play while charging if the phone heats";
+        switch (effectiveMode) {
+            case DeviceMode.LOW:
+                return "🐢 Low-end lag fix:\n"
+                        + "• Graphics Smooth, High FPS Normal if High lags\n"
+                        + "• Shadow / High Res / Effects OFF, keep 2 GB free\n"
+                        + "• Boost before every session; close WhatsApp/"
+                        + "Instagram type apps yourself too" + common;
+            case DeviceMode.HIGH:
+                return "🚀 High-end lag fix:\n"
+                        + "• If it heats, drop Graphics/High FPS one step — "
+                        + "steady frames beat max settings\n"
+                        + "• Refresh rate max only if the phone stays cool\n"
+                        + "• Keep 1 GB+ storage free" + common;
+            default:
+                return "⚖ Mid-end lag fix:\n"
+                        + "• Graphics Smooth, High FPS High, Effects Low/Off\n"
+                        + "• Keep 1 GB+ storage free; cool the phone if "
+                        + "FPS drops" + common;
+        }
+    }
+
+    private void buildLagFixCard(LinearLayout root) {
+        LinearLayout c = card(root);
+        sectionTitle(c, "🛠 Lag Fix — smooth gameplay",
+                "Little lag on any phone class: this app now uses less "
+                + "RAM/CPU itself (lighter overlay, fewer animations, "
+                + "two-pass boost in every mode). These tips help more:");
+        lagFixTips = text(lagFixText(), 13, TEXT, false);
+        lagFixTips.setBackground(rounded(CARD2, 14, BORDER, 1));
+        lagFixTips.setPadding(dp(14), dp(12), dp(14), dp(12));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(10), 0, 0);
+        c.addView(lagFixTips, lp);
     }
 
     // ---------- Gaming Mode ----------
@@ -3481,11 +3552,11 @@ public class MainActivity extends Activity {
     private void updateMonitorValues(ActivityManager.MemoryInfo mi,
                                      long freeStorage, long totalStorage) {
         if (monitorVals.isEmpty()) return;
-        // Monitor throttle by device mode (Low 5s, Mid 3s, High live),
-        // so monitoring itself never adds lag on a weak phone.
+        // Monitor throttle by device mode (v16: Low 8s, Mid 6s,
+        // High 4s), so monitoring itself never adds lag.
         long nowMs = System.currentTimeMillis();
-        long minGap = effectiveMode == DeviceMode.LOW ? 5000
-                : effectiveMode == DeviceMode.MID ? 3000 : 0;
+        long minGap = effectiveMode == DeviceMode.LOW ? 8000
+                : effectiveMode == DeviceMode.MID ? 6000 : 4000;
         if (minGap > 0 && lastMonitorUpdateMs > 0
                 && nowMs - lastMonitorUpdateMs < minGap) return;
         lastMonitorUpdateMs = nowMs;
@@ -3861,7 +3932,7 @@ public class MainActivity extends Activity {
             licensesScroll.setAlpha(1f);
         } else {
             licensesScroll.setAlpha(0f);
-            licensesScroll.animate().alpha(1f).setDuration(200).start();
+            licensesScroll.animate().alpha(1f).setDuration(120).start();
         }
     }
 

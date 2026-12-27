@@ -60,7 +60,7 @@ public class OverlayService extends Service {
         @Override
         public void run() {
             updateSecondary();
-            handler.postDelayed(this, 2000);
+            handler.postDelayed(this, 3000); // light: secondary values every 3s
         }
     };
 
@@ -74,6 +74,8 @@ public class OverlayService extends Service {
     private int freePct = -1;
     private double tempC = 0;
     private float refreshHz = 0;
+    private String lastPillText = "";
+    private int lastPillColor = 0;
     private final Choreographer.FrameCallback fpsCallback =
             new Choreographer.FrameCallback() {
                 @Override
@@ -201,7 +203,10 @@ public class OverlayService extends Service {
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 type,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                        | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                        // Keep the screen on while the gaming overlay runs,
+                        // so it never dims mid-game. Stops with the overlay.
+                        | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
                 PixelFormat.TRANSLUCENT);
         applyPillSettings();
         try {
@@ -276,15 +281,19 @@ public class OverlayService extends Service {
                 else if (ratio < 0.9f) color = Color.rgb(255, 176, 0);
             }
             if (tempC >= 42) color = Color.rgb(255, 82, 82);
-            pill.setTextColor(color);
             String fpsText = currentFps >= 0
                     ? String.format(Locale.US, "FPS %d", currentFps)
                     : "FPS …";
-            if (freePct >= 0) {
-                pill.setText(String.format(Locale.US,
-                        "%s  ·  RAM %d%%  ·  %.0f°C", fpsText, freePct, tempC));
-            } else {
-                pill.setText(fpsText);
+            String newText = freePct >= 0
+                    ? String.format(Locale.US,
+                            "%s  ·  RAM %d%%  ·  %.0f°C", fpsText, freePct, tempC)
+                    : fpsText;
+            // Lightweight: only touch the view when something changed.
+            if (!newText.equals(lastPillText) || color != lastPillColor) {
+                lastPillText = newText;
+                lastPillColor = color;
+                pill.setTextColor(color);
+                pill.setText(newText);
             }
         } catch (Exception ignored) {
         }

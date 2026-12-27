@@ -31,6 +31,7 @@ import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Build;
+import android.os.PowerManager;
 import android.os.Process;
 import android.os.Bundle;
 import android.os.Environment;
@@ -199,6 +200,8 @@ public class MainActivity extends Activity {
             Executors.newFixedThreadPool(3, r -> {
                 Thread t = new Thread(r, "icon-loader");
                 t.setDaemon(true);
+                // Background priority: icon work must never compete with a game.
+                t.setPriority(Thread.MIN_PRIORITY + 1);
                 return t;
             });
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
@@ -217,6 +220,9 @@ public class MainActivity extends Activity {
     private int selectedTab = 0;
 
     private Button primaryBtn;
+    private Switch gamePrioritySwitch;
+    private TextView gamePriorityStatus;
+    private Button ffBatteryBtn;
     private boolean boosting = false;
     private boolean preserveLog = false;
     private Switch gamingSwitch;
@@ -301,6 +307,7 @@ public class MainActivity extends Activity {
         updateOverlayBtn();
         refreshUsageUi();
         updateGamingGrants();
+        updateFfBatteryButton();
         // Returning from uninstall / usage-access settings: reload app list.
         if (resumedOnce && appsLoaded) loadApps();
         resumedOnce = true;
@@ -655,11 +662,11 @@ public class MainActivity extends Activity {
 
         // ---- Optimizer ----
         LinearLayout optCard = card(root);
-        sectionTitle(optCard, "One-tap optimizer",
-                "Closes background apps, clears cache, and gets your phone ready for the game without disturbances.");
+        sectionTitle(optCard, "Game Priority optimizer",
+                "Closes background apps, frees RAM, stops interruptions, then launches Free Fire last so the game gets maximum available resources.");
 
         primaryBtn = new Button(this);
-        primaryBtn.setText("🚀  BOOST + OPEN FREE FIRE");
+        primaryBtn.setText("🚀  GAME PRIORITY + OPEN FREE FIRE");
         primaryBtn.setTextColor(darkOnAccent);
         primaryBtn.setTextSize(18);
         primaryBtn.setTypeface(Typeface.DEFAULT_BOLD);
@@ -675,7 +682,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(66));
         prlp2.setMargins(0, dp(14), 0, dp(6));
         optCard.addView(primaryBtn, prlp2);
-        primaryBtn.setOnClickListener(view -> runOptimize(true, null));
+        primaryBtn.setOnClickListener(view -> runGamePriorityLaunch());
 
         optimizeBtn = ghostButton("⚡  RAM BOOST ONLY", accent);
         optimizeBtn.setTextSize(16);
@@ -685,6 +692,46 @@ public class MainActivity extends Activity {
         olp.setMargins(0, dp(6), 0, dp(6));
         optCard.addView(optimizeBtn, olp);
         optimizeBtn.setOnClickListener(view -> runOptimize());
+
+        // ---- Game Priority toggle (persisted) ----
+        LinearLayout gpRow = new LinearLayout(this);
+        gpRow.setOrientation(LinearLayout.HORIZONTAL);
+        gpRow.setGravity(Gravity.CENTER_VERTICAL);
+        gpRow.setPadding(0, dp(10), 0, 0);
+        gamePriorityStatus = text("", 14, TEXT, true);
+        gpRow.addView(gamePriorityStatus, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        gamePrioritySwitch = new Switch(this);
+        gamePrioritySwitch.setText("");
+        gamePrioritySwitch.setThumbTintList(
+                android.content.res.ColorStateList.valueOf(accent));
+        gamePrioritySwitch.setTrackTintList(
+                android.content.res.ColorStateList.valueOf(Color.rgb(38, 52, 66)));
+        pressFx(gamePrioritySwitch);
+        gpRow.addView(gamePrioritySwitch);
+        optCard.addView(gpRow);
+        boolean gpOn = prefs.getBoolean("game_priority", true);
+        gamePrioritySwitch.setChecked(gpOn);
+        updateGamePriorityStatus(gpOn);
+        gamePrioritySwitch.setOnCheckedChangeListener((button, checked) -> {
+            prefs.edit().putBoolean("game_priority", checked).apply();
+            updateGamePriorityStatus(checked);
+        });
+        TextView gpNote = text("Game Priority: two-pass background-app close, this app trims its own "
+                + "cache/icons and stops its animations, DND + longer screen timeout if permitted, "
+                + "FPS overlay auto-starts if permitted, then Free Fire launches last.\n"
+                + "Honest limit: Android does not let one app raise another app's CPU priority "
+                + "without root. This frees RAM/CPU and stops interruptions instead — no fake "
+                + "FPS or performance-percentage claims.", 12, MUTED, false);
+        gpNote.setPadding(dp(2), dp(7), dp(2), 0);
+        optCard.addView(gpNote);
+        ffBatteryBtn = ghostButton("🔋  Free Fire battery is restricted — fix in settings", AMBER);
+        LinearLayout.LayoutParams fblp2 = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        fblp2.setMargins(0, dp(10), 0, 0);
+        ffBatteryBtn.setVisibility(View.GONE);
+        optCard.addView(ffBatteryBtn, fblp2);
+        ffBatteryBtn.setOnClickListener(view -> openFfBatterySettings());
 
         stepText = text("", 13, accent, true);
         stepText.setGravity(Gravity.CENTER);
@@ -747,7 +794,7 @@ public class MainActivity extends Activity {
         pressFx(openFfBtn);
         openFfBtn.setOnClickListener(view -> openFreeFire());
 
-        logText = text("Ready. Press BOOST + OPEN FREE FIRE, or use the separate buttons below.", 13, MUTED, false);
+        logText = text("Ready. Press GAME PRIORITY + OPEN FREE FIRE, or use the separate buttons below.", 13, MUTED, false);
         logText.setBackground(rounded(CARD2, 14, BORDER, 1));
         logText.setPadding(dp(13), dp(11), dp(13), dp(11));
         LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
@@ -1212,19 +1259,156 @@ public class MainActivity extends Activity {
         return freed;
     }
 
+    private void updateGamePriorityStatus(boolean on) {
+        if (gamePriorityStatus == null) return;
+        gamePriorityStatus.setText(on
+                ? "🎯 Game Priority launch: ON"
+                : "🎯 Game Priority launch: OFF (normal boost + open)");
+        gamePriorityStatus.setTextColor(on ? accent : MUTED);
+    }
+
+    private boolean gamePriorityEnabled() {
+        return prefs.getBoolean("game_priority", true);
+    }
+
+    /** Primary button + Games-page Free Fire row entry point. */
+    private void runGamePriorityLaunch() {
+        runOptimize(true, null, gamePriorityEnabled());
+    }
+
+    private boolean freeFireBatteryRestricted(String pkg) {
+        if (pkg == null) return false;
+        try {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            return pm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                    && !pm.isIgnoringBatteryOptimizations(pkg);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void updateFfBatteryButton() {
+        if (ffBatteryBtn == null) return;
+        boolean restricted = freeFireBatteryRestricted(installedFreeFirePackage());
+        ffBatteryBtn.setVisibility(restricted ? View.VISIBLE : View.GONE);
+    }
+
+    private void openFfBatterySettings() {
+        // Settings list route only: no extra permission, user confirms there.
+        // Set Free Fire to Unrestricted so Android does not throttle it.
+        try {
+            startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            Toast.makeText(this,
+                    "Find Free Fire in this list and set it to Unrestricted / Don't optimize.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        } catch (Exception ignored) {}
+        String pkg = installedFreeFirePackage();
+        if (pkg != null) {
+            openSettings(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + pkg));
+            Toast.makeText(this,
+                    "Open Battery here and set Free Fire to Unrestricted.",
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /** Battery Saver / thermal warnings that can cap game performance. */
+    private List<String> performanceWarnings() {
+        List<String> warnings = new ArrayList<>();
+        try {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            if (pm != null && pm.isPowerSaveMode()) {
+                warnings.add("⚠ Battery Saver is ON — it can cap CPU and FPS. "
+                        + "Turn it OFF before playing for full performance.");
+            }
+            if (pm != null && Build.VERSION.SDK_INT >= 29) {
+                int thermal = pm.getCurrentThermalStatus();
+                if (thermal >= PowerManager.THERMAL_STATUS_SEVERE) {
+                    warnings.add("⚠ Phone is thermally throttling (severe heat). "
+                            + "Let it cool, remove the cover, and avoid charging while playing.");
+                } else if (thermal >= PowerManager.THERMAL_STATUS_MODERATE) {
+                    warnings.add("⚠ Phone is warm (moderate thermal status) — "
+                            + "FPS may drop until it cools down.");
+                }
+            }
+        } catch (Exception ignored) {}
+        try {
+            Intent battery = registerReceiver(null,
+                    new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (battery != null) {
+                double temp = battery.getIntExtra(
+                        BatteryManager.EXTRA_TEMPERATURE, 0) / 10.0;
+                if (temp >= 42) {
+                    warnings.add(String.format(Locale.US,
+                            "⚠ Battery temperature is %.0f°C — very hot. "
+                            + "Heat kills FPS; give the phone a short rest.", temp));
+                }
+            }
+        } catch (Exception ignored) {}
+        return warnings;
+    }
+
+    /** One pass: ask Android to close background processes of other
+     *  launchable user apps. Returns how many packages were asked. */
+    private int killBackgroundAppsPass() {
+        int sent = 0;
+        ActivityManager am = (ActivityManager)
+                getSystemService(Context.ACTIVITY_SERVICE);
+        if (am == null) return 0;
+        PackageManager pm = getPackageManager();
+        Intent launcher = new Intent(Intent.ACTION_MAIN);
+        launcher.addCategory(Intent.CATEGORY_LAUNCHER);
+        List<ResolveInfo> apps = pm.queryIntentActivities(launcher, 0);
+        Set<String> excluded = excludedPackages();
+        Set<String> seen = new HashSet<>();
+        for (ResolveInfo ri : apps) {
+            if (ri.activityInfo == null) continue;
+            String pkg = ri.activityInfo.packageName;
+            if (pkg == null || !seen.add(pkg)) continue;
+            if (excluded.contains(pkg)) continue;
+            try {
+                ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
+                if ((ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0) continue;
+            } catch (Exception ignored) {}
+            am.killBackgroundProcesses(pkg);
+            sent++;
+        }
+        return sent;
+    }
+
+    /** Free this app's own resources so it does not compete with the game. */
+    private void trimOwnResources() {
+        ICON_CACHE.evictAll();
+        synchronized (ICON_WAITERS) { ICON_WAITERS.clear(); }
+        runOnUiThread(() -> {
+            if (fpsRunning) stopFpsTest(true);
+            View[] animated = {gauge, primaryBtn, optimizeBtn, openFfBtn,
+                    resultCard, homeScroll, hudScroll, monitorScroll,
+                    historyScroll, appsScroll, toolsScroll};
+            for (View v : animated) if (v != null) v.animate().cancel();
+        });
+    }
+
     private void runOptimize() {
-        runOptimize(false, null);
+        runOptimize(false, null, false);
     }
 
     private void runOptimize(final boolean launchAfter, final Runnable onDone) {
+        runOptimize(launchAfter, onDone, false);
+    }
+
+    private void runOptimize(final boolean launchAfter, final Runnable onDone,
+                             final boolean priority) {
         if (boosting) return;
         boosting = true;
         primaryBtn.setEnabled(false);
-        primaryBtn.setText("🚀  BOOSTING…");
+        primaryBtn.setText(priority ? "🎯  GAME PRIORITY…" : "🚀  BOOSTING…");
         optimizeBtn.setEnabled(false);
         optimizeBtn.setText("⚡  BOOSTING…");
         openFfBtn.setEnabled(false);
         if (gamingSwitch != null) gamingSwitch.setEnabled(false);
+        if (gamePrioritySwitch != null) gamePrioritySwitch.setEnabled(false);
         resultCard.setVisibility(View.GONE);
         stepText.setVisibility(View.VISIBLE);
         stepText.setText("Starting…");
@@ -1232,45 +1416,63 @@ public class MainActivity extends Activity {
         if (!preserveLog) logText.setText("");
         preserveLog = false;
 
-        new Thread(() -> {
+        Thread worker = new Thread(() -> {
+            // This worker runs at background priority: it must never
+            // compete with the game for CPU.
+            try {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
+            } catch (Exception ignored) {}
+
+            final String ffPkg = installedFreeFirePackage();
             long totalMem = memInfo().totalMem;
             long availBefore = memInfo().availMem;
-            appendLog("RAM Boost started. Total RAM: " + fmtBytes(totalMem)
+            appendLog((priority ? "🎯 Game Priority started. " : "RAM Boost started. ")
+                    + "Total RAM: " + fmtBytes(totalMem)
                     + " · Free RAM before: " + fmtBytes(availBefore));
 
-            // 1. Kill background processes of other launchable user apps
+            if (priority) {
+                for (String w : performanceWarnings()) appendLog(w);
+                if (launchAfter && ffPkg == null) {
+                    appendLog("⚠ Free Fire was not found on this phone. "
+                            + "I will still boost, but there is nothing to launch. "
+                            + "Please check if Free Fire is installed.");
+                } else if (ffPkg != null && freeFireBatteryRestricted(ffPkg)) {
+                    appendLog("⚠ Free Fire battery is restricted by Android battery "
+                            + "optimization — this can throttle the game. Use the "
+                            + "\"Free Fire battery is restricted\" button below the "
+                            + "Game Priority switch and set Free Fire to Unrestricted.");
+                } else if (ffPkg != null) {
+                    appendLog("✓ Free Fire battery is unrestricted.");
+                }
+            }
+
+            // 1. Close background processes of other launchable user apps.
+            //    Game Priority does a second pass after a short settle, to
+            //    catch apps that restarted during the first pass.
             int sent = 0;
             try {
-                ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
-                PackageManager pm = getPackageManager();
-                Intent launcher = new Intent(Intent.ACTION_MAIN);
-                launcher.addCategory(Intent.CATEGORY_LAUNCHER);
-                List<ResolveInfo> apps = pm.queryIntentActivities(launcher, 0);
-                Set<String> excluded = excludedPackages();
-                Set<String> seen = new HashSet<>();
-                for (ResolveInfo ri : apps) {
-                    if (ri.activityInfo == null) continue;
-                    String pkg = ri.activityInfo.packageName;
-                    if (pkg == null || !seen.add(pkg)) continue;
-                    if (excluded.contains(pkg)) continue;
-                    try {
-                        ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
-                        if ((ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0) continue;
-                    } catch (Exception ignored) {}
-                    if (am != null) {
-                        am.killBackgroundProcesses(pkg);
-                        sent++;
-                    }
-                }
+                sent = killBackgroundAppsPass();
                 appendLog(sent + " background apps were asked to close. "
                         + "(Free Fire, Settings, keyboard and phone app were not touched.)");
+                if (priority) {
+                    try { Thread.sleep(700); } catch (InterruptedException ignored) {}
+                    int second = killBackgroundAppsPass();
+                    appendLog("Second pass: " + second
+                            + " background apps asked to close again, so nothing "
+                            + "restarted is left competing with the game.");
+                }
                 appendLog("Note: if messaging apps like WhatsApp / Instagram close, "
                         + "notifications may come late until you open them again.");
             } catch (Exception e) {
                 appendLog("Could not close background apps: " + e.getMessage());
             }
 
-            // 2. Clear own cache
+            // 2. Free this app's own resources + clear own cache
+            if (priority) {
+                trimOwnResources();
+                appendLog("This app trimmed its icon cache and stopped its "
+                        + "animations, so it uses as little RAM/CPU as possible.");
+            }
             long freed = deleteRecursive(getCacheDir());
             File ext = getExternalCacheDir();
             if (ext != null) freed += deleteRecursive(ext);
@@ -1289,17 +1491,37 @@ public class MainActivity extends Activity {
                 appendLog("Could not set DND.");
             }
 
-            // 4. Screen timeout
+            // 4. Screen timeout (longer for a Game Priority session)
             try {
                 if (Settings.System.canWrite(this)) {
+                    int minutes = priority ? 30 : 10;
                     Settings.System.putInt(getContentResolver(),
-                            Settings.System.SCREEN_OFF_TIMEOUT, 10 * 60 * 1000);
-                    appendLog("Screen timeout set to 10 minutes — the screen will not turn off during the game.");
+                            Settings.System.SCREEN_OFF_TIMEOUT, minutes * 60 * 1000);
+                    appendLog("Screen timeout set to " + minutes
+                            + " minutes — the screen will not turn off during the game.");
                 } else {
                     appendLog("Screen timeout permission is not given, so I skipped it. If you want it, allow it with the button in the Tools tab.");
                 }
             } catch (Exception e) {
                 appendLog("Could not set screen timeout.");
+            }
+
+            // 5. Game Priority: auto-start the lightweight FPS overlay
+            //    (its pill also keeps the screen on while it runs).
+            if (priority && launchAfter) {
+                if (OverlayService.running) {
+                    appendLog("✓ FPS overlay is already ON.");
+                } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M
+                        || Settings.canDrawOverlays(this)) {
+                    runOnUiThread(this::startOverlayService);
+                    appendLog("✓ FPS overlay auto-started — current FPS will show "
+                            + "over the game, and the screen stays on while it runs.");
+                } else {
+                    appendLog("FPS overlay permission is not given, so it was not "
+                            + "auto-started. Allow 'display over other apps' from "
+                            + "the HUD tab once, and Game Priority will start it "
+                            + "automatically.");
+                }
             }
 
             System.gc();
@@ -1309,35 +1531,62 @@ public class MainActivity extends Activity {
             long diff = availAfter - availBefore;
             appendLog("Free RAM now: " + fmtBytes(availAfter) + " / " + fmtBytes(totalMem) + " total"
                     + (diff > 0 ? " (+" + fmtBytes(diff) + " freed)" : ""));
-            appendLog("Done. Now open Free Fire and play well!");
+            if (priority) {
+                appendLog("Honest note: Android does not let this app raise Free "
+                        + "Fire's CPU priority without root. RAM/CPU are freed, "
+                        + "interruptions are stopped, and Free Fire launches last "
+                        + "so it gets maximum available resources.");
+            }
+            appendLog(launchAfter && ffPkg != null
+                    ? "Done. Opening Free Fire now — play well!"
+                    : "Done. Now open Free Fire and play well!");
 
             final int sentFinal = sent;
-            recordBoostHistory(availBefore, availAfter, diff, sent);
+            recordBoostHistory(availBefore, availAfter, diff, sent, priority);
             runOnUiThread(() -> {
                 boosting = false;
                 primaryBtn.setEnabled(true);
-                primaryBtn.setText("🚀  BOOST + OPEN FREE FIRE");
+                primaryBtn.setText("🚀  GAME PRIORITY + OPEN FREE FIRE");
                 optimizeBtn.setEnabled(true);
                 optimizeBtn.setText("⚡  RAM BOOST ONLY");
                 openFfBtn.setEnabled(true);
                 if (gamingSwitch != null) gamingSwitch.setEnabled(true);
+                if (gamePrioritySwitch != null) gamePrioritySwitch.setEnabled(true);
                 stepText.setVisibility(View.GONE);
                 boostProgress.setVisibility(View.GONE);
                 resultBig.setText(fmtBytes(availBefore) + "  →  " + fmtBytes(availAfter));
-                resultSub.setText((diff > 0
+                resultSub.setText((priority ? "Game Priority ready · " : "")
+                        + (diff > 0
                         ? "+" + fmtBytes(diff) + " free RAM gained"
                         : "Free RAM was already good")
                         + "  ·  " + sentFinal + " background apps closed");
                 resultCard.setVisibility(View.VISIBLE);
                 refreshDevice();
+                updateFfBatteryButton();
                 if (onDone != null) onDone.run();
                 if (launchAfter) {
-                    appendLog("Opening Free Fire in 1.2 seconds…");
-                    resultCard.postDelayed(this::openFreeFire, 1200);
+                    if (ffPkg == null) {
+                        Toast.makeText(this,
+                                "Boost done, but Free Fire was not found on this phone.",
+                                Toast.LENGTH_LONG).show();
+                    } else {
+                        appendLog("Opening Free Fire…");
+                        Toast.makeText(this,
+                                (priority ? "🎯 Game Priority ready: " : "Boost ready: ")
+                                        + (diff > 0 ? "+" + fmtBytes(diff) + " free RAM, " : "")
+                                        + sentFinal + " apps closed. Opening Free Fire…",
+                                Toast.LENGTH_LONG).show();
+                        // Launch last, after every boost step above.
+                        resultCard.postDelayed(this::openFreeFire, 800);
+                    }
                 }
             });
-        }).start();
+        });
+        worker.setPriority(Thread.MIN_PRIORITY + 1);
+        worker.setDaemon(true);
+        worker.start();
     }
+
 
     // ---------- Virtual RAM settings ----------
 
@@ -3022,10 +3271,11 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void recordBoostHistory(long before, long after, long diff, int closed) {
+    private void recordBoostHistory(long before, long after, long diff, int closed,
+                                    boolean priority) {
         String when = new SimpleDateFormat("dd MMM, HH:mm",
                 Locale.getDefault()).format(new Date());
-        String entry = when + " • Freed " + fmtBytes(Math.max(0, diff))
+        String entry = when + (priority ? " • Game Priority" : " • Boost") + " • Freed " + fmtBytes(Math.max(0, diff))
                 + " • " + closed + " apps closed • Free RAM "
                 + fmtBytes(before) + " → " + fmtBytes(after);
         String old = prefs.getString("boost_history", "");
@@ -3046,7 +3296,7 @@ public class MainActivity extends Activity {
     private void buildGamesCard(LinearLayout root) {
         LinearLayout c = card(root);
         sectionTitle(c, "Games",
-                "Free Fire is pinned first. Tap to launch, long-press for app info.");
+                "Free Fire is pinned first and launches with Game Priority (when the Home toggle is ON). Tap to launch, long-press for app info.");
         gameSearch = new EditText(this);
         gameSearch.setHint("Search games and apps…");
         gameSearch.setHintTextColor(MUTED);
@@ -3161,9 +3411,14 @@ public class MainActivity extends Activity {
             texts.addView(text(e.pkg, 11, MUTED, false));
             row.addView(texts, new LinearLayout.LayoutParams(0,
                     ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            row.addView(text("OPEN  ›", 12, accent, true));
+            row.addView(text(e.freeFire && gamePriorityEnabled() ? "PRIORITY  ›" : "OPEN  ›", 12, accent, true));
             pressFx(row);
             row.setOnClickListener(view -> {
+                if (e.freeFire && gamePriorityEnabled()) {
+                    selectTab(0); // show the Game Priority log/result on Home
+                    runGamePriorityLaunch();
+                    return;
+                }
                 Intent launch = getPackageManager()
                         .getLaunchIntentForPackage(e.pkg);
                 if (launch != null) startActivity(launch);

@@ -1,19 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.ev.ffoptimizer"
-    android:versionCode="7"
+    android:versionCode="11"
     android:versionName="1.0">
 
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34" />
 
     <!-- RAM boost: close background processes of other apps -->
     <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
-    <!-- Live telemetry overlay (user grants it in system settings) -->
+    <!-- FPS overlay (user grants it in system settings) -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
-    <!-- Ping test only -->
-    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Monitor page: show connection type (Wi-Fi / mobile data) only -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Bloatware/app manager: see installed packages to list them.
          The app never removes anything by itself; uninstall/disable always
@@ -56,7 +55,7 @@
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="User-started live telemetry overlay showing free RAM, battery temperature and refresh rate while gaming" />
+                android:value="User-started FPS overlay showing current display FPS, free RAM and battery temperature while gaming" />
         </service>
     </application>
 </manifest>

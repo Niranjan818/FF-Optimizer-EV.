@@ -12,7 +12,13 @@ import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.Drawable;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.LruCache;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.RectF;
@@ -38,6 +44,7 @@ import android.text.TextWatcher;
 import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.StyleSpan;
+import android.view.Choreographer;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
@@ -58,8 +65,6 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
-import java.net.InetSocketAddress;
-import java.net.Socket;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -71,6 +76,9 @@ import java.text.SimpleDateFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.lang.ref.WeakReference;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
 
@@ -119,8 +127,18 @@ public class MainActivity extends Activity {
     private TextView tileRefresh, tileRefreshSub, tileDisplay, tileDisplaySub;
     private TextView tileCpu, tileCpuSub, tileAndroid, tileAndroidSub;
     private Button overlayBtn;
-    private Button pingBtn;
-    private TextView pingResult;
+    private Button fpsBtn;
+    private TextView fpsResult;
+    private FpsTestView fpsAnim;
+    private boolean fpsRunning = false;
+    private long fpsStartNanos, fpsLastNanos, fpsWorstNanos, fpsLiveStamp;
+    private int fpsFrames, fpsJank, fpsDropped, fpsLiveFrames;
+    private final Choreographer.FrameCallback fpsCallback =
+            new Choreographer.FrameCallback() {
+                @Override public void doFrame(long frameTimeNanos) {
+                    onFpsFrame(frameTimeNanos);
+                }
+            };
     private LinearLayout bloatListBox;
     private EditText bloatSearch;
     private Button bloatShowMore;
@@ -169,6 +187,33 @@ public class MainActivity extends Activity {
     private final List<AppEntry> gameEntries = new ArrayList<>();
     private boolean gamesLoaded = false;
     private final List<Button> tabButtons = new ArrayList<>();
+    private ScrollView licensesScroll;
+    private boolean licensesOpen = false;
+
+    // Glide-style icon loading, implemented in this app's own code (no
+    // third-party image library is bundled): shared in-memory LruCache of
+    // decoded app icons + background loading + placeholder + stale-load
+    // guard, reused by Games, App Manager and Bloatware lists.
+    private static final LruCache<String, Bitmap> ICON_CACHE = createIconCache();
+    private static final ExecutorService ICON_EXECUTOR =
+            Executors.newFixedThreadPool(3, r -> {
+                Thread t = new Thread(r, "icon-loader");
+                t.setDaemon(true);
+                return t;
+            });
+    private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
+    private static final Map<String, List<WeakReference<ImageView>>> ICON_WAITERS =
+            new HashMap<>();
+
+    private static LruCache<String, Bitmap> createIconCache() {
+        // ~1/16 of the app heap, in KB.
+        int kb = (int) (Runtime.getRuntime().maxMemory() / 1024 / 16);
+        return new LruCache<String, Bitmap>(Math.max(1024, kb)) {
+            @Override protected int sizeOf(String key, Bitmap bmp) {
+                return Math.max(1, bmp.getByteCount() / 1024);
+            }
+        };
+    }
     private int selectedTab = 0;
 
     private Button primaryBtn;
@@ -241,6 +286,12 @@ public class MainActivity extends Activity {
         refreshDevice();
         updateRamUi();
         updateProblemUi();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (fpsRunning) stopFpsTest(true);
     }
 
     @Override
@@ -743,10 +794,10 @@ public class MainActivity extends Activity {
         buildGamingCard(homeRoot);
         buildBatteryCard(homeRoot);
 
-        // ---- Gaming HUD page: real values + overlay + ping ----
+        // ---- Gaming HUD page: real values + FPS overlay + FPS test ----
         LinearLayout hudCard = card(hudRoot);
         sectionTitle(hudCard, "Gaming HUD",
-                "Real live readings only — no fake FPS or ping numbers. "
+                "Real live readings only — no fake FPS numbers. "
                 + "Display Hz is your screen refresh rate; game FPS depends "
                 + "on the game and your phone.");
         hudPreview = text("", 17, accent, true);
@@ -759,16 +810,17 @@ public class MainActivity extends Activity {
         hudCard.addView(hudPreview, hplp);
 
         LinearLayout liveCard = card(hudRoot);
-        sectionTitle(liveCard, "Live overlay + ping test",
-                "RAM / temperature overlay over the game, plus a ping test.");
+        sectionTitle(liveCard, "FPS overlay",
+                "Current FPS shown over the game in a small pill.");
 
-        overlayBtn = ghostButton("📊  Turn live overlay ON", accent);
+        overlayBtn = ghostButton("🎞  Turn FPS overlay ON", accent);
         LinearLayout.LayoutParams ovlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         ovlp.setMargins(0, dp(12), 0, 0);
         liveCard.addView(overlayBtn, ovlp);
         overlayBtn.setOnClickListener(view -> toggleOverlay());
-        TextView ovNote = text("The overlay shows a small pill over the game: free RAM %, temperature, battery, refresh rate. "
+        TextView ovNote = text("The pill shows current display FPS measured by the overlay, with free RAM % and temperature. "
+                + "Exact in-game FPS cannot be read from outside the game, so this shows how smoothly the screen is running. "
                 + "It does not touch or block the game. The first time, Android will ask for 'display over other apps' permission — "
                 + "allow it for FF Optimizer EV V1 in settings, then come back and turn it ON. "
                 + "To stop it, press the button here or 'Stop' in the notification.",
@@ -777,20 +829,28 @@ public class MainActivity extends Activity {
         liveCard.addView(ovNote);
         buildOverlaySettings(liveCard);
 
-        pingBtn = ghostButton("🏓  Run ping test", TEXT);
-        LinearLayout.LayoutParams pglp = new LinearLayout.LayoutParams(
+        fpsBtn = ghostButton("🎞  Run FPS test (5 seconds)", accent);
+        LinearLayout.LayoutParams fblp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        pglp.setMargins(0, dp(12), 0, 0);
-        liveCard.addView(pingBtn, pglp);
-        pingBtn.setOnClickListener(view -> runPing());
-        pingResult = text("Press the button to run a ping test. Internet permission is used only for this test, nothing else.",
+        fblp.setMargins(0, dp(12), 0, 0);
+        liveCard.addView(fpsBtn, fblp);
+        fpsBtn.setOnClickListener(view -> runFpsTest());
+        fpsAnim = new FpsTestView(this);
+        fpsAnim.setBackground(rounded(BG, 14, BORDER, 1));
+        LinearLayout.LayoutParams falp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(56));
+        falp.setMargins(0, dp(8), 0, 0);
+        liveCard.addView(fpsAnim, falp);
+        fpsResult = text("Press the button to measure this phone's display frame rate for 5 seconds. "
+                + "This test runs inside this app — it does not read Free Fire's FPS. "
+                + "In-game FPS depends on the game and the phone.",
                 13, MUTED, false);
-        pingResult.setBackground(rounded(CARD2, 14, BORDER, 1));
-        pingResult.setPadding(dp(13), dp(11), dp(13), dp(11));
-        LinearLayout.LayoutParams prlp = new LinearLayout.LayoutParams(
+        fpsResult.setBackground(rounded(CARD2, 14, BORDER, 1));
+        fpsResult.setPadding(dp(13), dp(11), dp(13), dp(11));
+        LinearLayout.LayoutParams frlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        prlp.setMargins(0, dp(8), 0, 0);
-        liveCard.addView(pingResult, prlp);
+        frlp.setMargins(0, dp(8), 0, 0);
+        liveCard.addView(fpsResult, frlp);
 
         // ---- Sensitivity helper (Tools) ----
         buildSensitivityCard(toolsRoot);
@@ -847,33 +907,6 @@ public class MainActivity extends Activity {
         tipText.setBackground(rounded(CARD2, 14, BORDER, 1));
         tipText.setPadding(dp(14), dp(12), dp(14), dp(12));
         probCard.addView(tipText);
-
-        // ---- Settings shortcuts ----
-        LinearLayout shortCard = card(toolsRoot);
-        sectionTitle(shortCard, "Settings shortcuts", null);
-        addShortcut(shortCard, "🔋  Battery settings", "android.intent.action.POWER_USAGE_SUMMARY");
-        addShortcut(shortCard, "🗄  Storage settings", Settings.ACTION_INTERNAL_STORAGE_SETTINGS);
-        addShortcut(shortCard, "🖥  Display / refresh rate settings", Settings.ACTION_DISPLAY_SETTINGS);
-        Button gameMode = ghostButton("🎯  Game Mode / Game Booster settings", TEXT);
-        gameMode.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
-        LinearLayout.LayoutParams gmlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        gmlp.setMargins(0, dp(4), 0, dp(4));
-        shortCard.addView(gameMode, gmlp);
-        gameMode.setOnClickListener(view -> openGameModeSettings());
-        addShortcut(shortCard, "🛠  Developer options (DPI / smallest width)", Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS);
-        TextView dpiNote = text("Change DPI with 'Smallest width' in Developer options — a bigger value makes everything look smaller. "
-                + "Note your old value first. If there is a problem, put the old value back. This does not change any game files.",
-                12, MUTED, false);
-        dpiNote.setPadding(dp(2), dp(4), dp(2), dp(4));
-        shortCard.addView(dpiNote);
-        Button ffInfo = ghostButton("🎮  Free Fire app info (to clear cache)", TEXT);
-        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        ilp.setMargins(0, dp(4), 0, dp(4));
-        shortCard.addView(ffInfo, ilp);
-        ffInfo.setOnClickListener(view -> openFreeFireAppInfo());
-
 
         addCardTo(toolsRoot, permCard);
 
@@ -938,25 +971,16 @@ public class MainActivity extends Activity {
         addCardTo(toolsRoot, probCard);
         buildThemeCard(toolsRoot);
 
-        // ---- Honest note ----
-        LinearLayout noteCard = card(toolsRoot);
-        sectionTitle(noteCard, "The honest truth", null);
-        TextView note = text(
-                "Physical RAM cannot be made bigger. Boost means closing background apps to free up more RAM. "
-                + "Without root, no app can unlock FPS or boost the CPU. "
-                + "This optimizer reduces background load — that is the real, ban-safe part. "
-                + "It does not touch game files and has no hacks. Device spoofing, FPS unlock config, "
-                + "and crosshair overlays are all ban risks, so they are not in this app.\n\n"
-                + "The overlay only shows RAM/temperature and does not touch the game. "
-                + "The bloatware list never removes anything by itself; uninstall/disable always goes through Android confirmation. "
-                + "Internet permission is only for the ping test. The sensitivity helper is only advice — "
-                + "it does not change any game config file. Usage Access is asked only to show app sizes; "
-                + "it is used only for sizes, nothing else.\n\n"
-                + "This is an unofficial helper app. It is not connected to Garena. "
-                + "It only uses normal phone settings and game settings.",
-                13, MUTED, false);
-        note.setPadding(dp(14), dp(8), 0, 0);
-        noteCard.addView(note);
+        // ---- About / Open Source Licenses (Settings) ----
+        LinearLayout aboutCard = card(toolsRoot);
+        sectionTitle(aboutCard, "About", "FF Optimizer EV V1");
+        Button licensesBtn = ghostButton("📜  Open Source Licenses", TEXT);
+        licensesBtn.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        LinearLayout.LayoutParams licLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        licLp.setMargins(0, dp(10), 0, dp(4));
+        aboutCard.addView(licensesBtn, licLp);
+        licensesBtn.setOnClickListener(view -> showLicenses());
 
         TextView footer = text("FF Optimizer EV V1  ·  Made for Niranjan ⚡", 12, MUTED, false);
         footer.setGravity(Gravity.CENTER);
@@ -980,6 +1004,12 @@ public class MainActivity extends Activity {
             outer.addView(ps, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         }
+        LinearLayout[] licHolder = new LinearLayout[1];
+        licensesScroll = tabScroll(licHolder);
+        buildLicensesPage(licHolder[0]);
+        licensesScroll.setVisibility(View.GONE);
+        outer.addView(licensesScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         LinearLayout tabBar = new LinearLayout(this);
         tabBar.setOrientation(LinearLayout.HORIZONTAL);
@@ -1009,15 +1039,6 @@ public class MainActivity extends Activity {
         selectTab(selectedTab);
     }
 
-    private void addShortcut(LinearLayout parent, String label, final String action) {
-        Button b = ghostButton(label, TEXT);
-        b.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(0, dp(4), 0, dp(4));
-        parent.addView(b, lp);
-        b.setOnClickListener(view -> openSettings(action, null));
-    }
 
     private void openSettings(String action, Uri data) {
         try {
@@ -1383,15 +1404,6 @@ public class MainActivity extends Activity {
         startActivity(launch);
     }
 
-    private void openFreeFireAppInfo() {
-        String pkg = installedFreeFirePackage();
-        if (pkg == null) {
-            Toast.makeText(this, "Free Fire was not found on this phone. Please check if it is installed.",
-                    Toast.LENGTH_LONG).show();
-            return;
-        }
-        openSettings(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + pkg));
-    }
 
     // ---------- Secondary sections ----------
 
@@ -1441,13 +1453,13 @@ public class MainActivity extends Activity {
         tipText.setText(PROBLEM_TIPS[selectedProblem]);
     }
 
-    // ---------- Live overlay ----------
+    // ---------- FPS overlay ----------
 
     private void updateOverlayBtn() {
         if (overlayBtn == null) return;
         overlayBtn.setText(OverlayService.running
-                ? "📊  Turn live overlay OFF"
-                : "📊  Turn live overlay ON");
+                ? "🎞  Turn FPS overlay OFF"
+                : "🎞  Turn FPS overlay ON");
     }
 
     private void toggleOverlay() {
@@ -1455,7 +1467,7 @@ public class MainActivity extends Activity {
             stopService(new Intent(this, OverlayService.class));
             OverlayService.running = false;
             updateOverlayBtn();
-            Toast.makeText(this, "Overlay turned OFF.", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "FPS overlay turned OFF.", Toast.LENGTH_SHORT).show();
             return;
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
@@ -1472,68 +1484,173 @@ public class MainActivity extends Activity {
             return;
         }
         startOverlayService();
-        Toast.makeText(this, "Overlay ON! Open the game and you will see RAM/temperature on top.",
+        Toast.makeText(this, "FPS overlay ON! Open the game and you will see current FPS on top.",
                 Toast.LENGTH_LONG).show();
     }
 
-    // ---------- Ping test ----------
+    // ---------- FPS run test (real display frame measurement) ----------
 
-    private void runPing() {
-        pingBtn.setEnabled(false);
-        pingBtn.setText("🏓  Ping test running…");
-        pingResult.setText("Connecting to the server and measuring time…");
-        new Thread(() -> {
-            String message;
-            try {
-                ConnectivityManager cm = (ConnectivityManager)
-                        getSystemService(Context.CONNECTIVITY_SERVICE);
-                Network net = cm != null ? cm.getActiveNetwork() : null;
-                if (net == null) {
-                    message = "No internet connection. Turn ON Wi-Fi or mobile data and try again.";
-                } else {
-                    long best = -1;
-                    String[] hosts = {"1.1.1.1", "8.8.8.8"};
-                    for (String host : hosts) {
-                        for (int i = 0; i < 3; i++) {
-                            long t = tcpPingMs(host, 443, 3000);
-                            if (t >= 0 && (best < 0 || t < best)) best = t;
-                        }
-                        if (best >= 0) break;
-                    }
-                    if (best < 0) {
-                        message = "Could not measure ping — the network may be blocking the server. "
-                                + "Try another network.";
-                    } else {
-                        String verdict = best < 50 ? "Super! The game will run smooth."
-                                : best < 100 ? "Good ping, no problem."
-                                : best < 180 ? "A little high — small lag may come in fights. "
-                                        + "Try 5GHz Wi-Fi or another data connection."
-                                : "Ping is very high — lag will come. Change network and pause downloads.";
-                        message = "Ping: " + best + " ms\n" + verdict;
-                    }
-                }
-            } catch (Exception e) {
-                message = "Ping test failed. Check your network and try again.";
-            }
-            final String msg = message;
-            runOnUiThread(() -> {
-                pingBtn.setEnabled(true);
-                pingBtn.setText("🏓  Run ping test");
-                pingResult.setText(msg);
-            });
-        }).start();
+    private float displayRefreshHz() {
+        try {
+            Display d = getWindowManager().getDefaultDisplay();
+            if (d != null && d.getRefreshRate() > 0) return d.getRefreshRate();
+        } catch (Exception ignored) {}
+        return 60f;
     }
 
-    private long tcpPingMs(String host, int port, int timeoutMs) {
-        Socket socket = new Socket();
-        try {
-            long start = System.nanoTime();
-            socket.connect(new InetSocketAddress(host, port), timeoutMs);
-            return (System.nanoTime() - start) / 1000000L;
-        } catch (Exception e) {
-            return -1;
-        } finally {
-            try { socket.close(); } catch (Exception ignored) {}
+    private void runFpsTest() {
+        if (fpsRunning) return;
+        fpsRunning = true;
+        fpsStartNanos = 0;
+        fpsLastNanos = 0;
+        fpsWorstNanos = 0;
+        fpsFrames = 0;
+        fpsJank = 0;
+        fpsDropped = 0;
+        fpsLiveStamp = 0;
+        fpsLiveFrames = 0;
+        fpsBtn.setEnabled(false);
+        fpsBtn.setText("🎞  FPS test running\u2026 5");
+        fpsResult.setText("Measuring display frames\u2026 keep this page open.");
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (fpsAnim != null) fpsAnim.setRunning(true);
+        Choreographer.getInstance().postFrameCallback(fpsCallback);
+    }
+
+    private void onFpsFrame(long frameTimeNanos) {
+        if (!fpsRunning) return;
+        if (fpsStartNanos == 0) {
+            fpsStartNanos = frameTimeNanos;
+            fpsLastNanos = frameTimeNanos;
+            fpsLiveStamp = frameTimeNanos;
+        } else {
+            long dt = frameTimeNanos - fpsLastNanos;
+            fpsLastNanos = frameTimeNanos;
+            if (dt > 0) {
+                fpsFrames++;
+                fpsLiveFrames++;
+                if (dt > fpsWorstNanos) fpsWorstNanos = dt;
+                double expectedMs = 1000.0 / displayRefreshHz();
+                double dtMs = dt / 1000000.0;
+                if (dtMs > expectedMs * 1.5) {
+                    fpsJank++;
+                    fpsDropped += Math.max(0,
+                            (int) Math.round(dtMs / expectedMs) - 1);
+                }
+            }
+        }
+        double elapsed = (frameTimeNanos - fpsStartNanos) / 1000000000.0;
+        if (fpsAnim != null) {
+            fpsAnim.setPhase((float) (elapsed / 5.0));
+            fpsAnim.invalidate();
+        }
+        if (frameTimeNanos - fpsLiveStamp >= 250000000L) {
+            double window = (frameTimeNanos - fpsLiveStamp) / 1000000000.0;
+            double liveFps = window > 0 ? fpsLiveFrames / window : 0;
+            int remain = Math.max(0, (int) Math.ceil(5.0 - elapsed));
+            fpsBtn.setText("🎞  FPS test running\u2026 " + remain);
+            fpsResult.setText(String.format(Locale.US,
+                    "Live FPS: %.0f   (%.1f / 5 sec)\nDisplay: %.0f Hz",
+                    liveFps, Math.min(elapsed, 5.0), displayRefreshHz()));
+            fpsLiveStamp = frameTimeNanos;
+            fpsLiveFrames = 0;
+        }
+        if (elapsed >= 5.0) {
+            finishFpsTest(elapsed);
+            return;
+        }
+        Choreographer.getInstance().postFrameCallback(fpsCallback);
+    }
+
+    private void finishFpsTest(double elapsedSec) {
+        double avgFps = elapsedSec > 0 ? fpsFrames / elapsedSec : 0;
+        double worstMs = fpsWorstNanos / 1000000.0;
+        double lowestFps = worstMs > 0 ? 1000.0 / worstMs : 0;
+        double avgFrameMs = fpsFrames > 0 ? elapsedSec * 1000.0 / fpsFrames : 0;
+        String verdict = avgFps >= displayRefreshHz() - 3
+                ? "Display is running at full speed. If the game still lags, "
+                  + "lower Graphics / High FPS in game settings or cool the phone."
+                : avgFps >= 45
+                ? "Good frame rate. Heat or background apps can still drop it in game."
+                : "Low frame rate. Close background apps, turn off Battery Saver, "
+                  + "and let the phone cool, then test again.";
+        stopFpsTest(false);
+        fpsResult.setText(String.format(Locale.US,
+                "Average FPS: %.1f\n"
+                + "Lowest FPS: %.0f  (worst frame %.1f ms)\n"
+                + "Frame time: %.1f ms average\n"
+                + "Janky frames: %d   Dropped frames: ~%d\n"
+                + "Display refresh rate: %.0f Hz\n\n"
+                + "%s\n\n"
+                + "Note: this measures the display frame rate inside this app. "
+                + "It does not read Free Fire's FPS; in-game FPS depends on "
+                + "the game settings and the phone.",
+                avgFps, lowestFps, worstMs, avgFrameMs,
+                fpsJank, fpsDropped, displayRefreshHz(), verdict));
+    }
+
+    private void stopFpsTest(boolean cancelled) {
+        if (!fpsRunning) return;
+        fpsRunning = false;
+        Choreographer.getInstance().removeFrameCallback(fpsCallback);
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (fpsAnim != null) fpsAnim.setRunning(false);
+        if (fpsBtn != null) {
+            fpsBtn.setEnabled(true);
+            fpsBtn.setText("🎞  Run FPS test (5 seconds)");
+        }
+        if (cancelled && fpsResult != null) {
+            fpsResult.setText("FPS test stopped. Press the button to run it again.");
+        }
+    }
+
+    // Animated strip shown while the FPS test runs, so real frames are
+    // being produced and measured. Draws a moving dot + progress bar.
+    private class FpsTestView extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private float phase = 0f;
+        private boolean running = false;
+
+        FpsTestView(Context ctx) { super(ctx); }
+
+        void setPhase(float p) { phase = Math.max(0f, Math.min(1f, p)); }
+        void setRunning(boolean r) {
+            running = r;
+            if (!r) phase = 0f;
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            int w = getWidth(), h = getHeight();
+            if (w <= 0 || h <= 0) return;
+            float pad = dp(14);
+            float cy = h / 2f - dp(6);
+            // track
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(dp(3));
+            paint.setColor(BORDER);
+            canvas.drawLine(pad, cy, w - pad, cy, paint);
+            // progress
+            paint.setColor(accent);
+            canvas.drawLine(pad, cy, pad + (w - 2 * pad) * phase, cy, paint);
+            // moving dot (ping-pong while running)
+            float t = running
+                    ? (float) (0.5 - 0.5 * Math.cos(phase * Math.PI * 10))
+                    : 0f;
+            float cx = pad + (w - 2 * pad) * t;
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(accent2);
+            canvas.drawCircle(cx, cy, dp(9), paint);
+            paint.setColor(darkOnAccent);
+            canvas.drawCircle(cx, cy, dp(3), paint);
+            // label
+            paint.setColor(MUTED);
+            paint.setTextSize(dp(11));
+            paint.setTypeface(Typeface.DEFAULT_BOLD);
+            canvas.drawText(running ? "FPS TEST RUNNING" : "FPS TEST",
+                    pad, h - dp(8), paint);
         }
     }
 
@@ -1716,6 +1833,11 @@ public class MainActivity extends Activity {
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(0, dp(9), 0, dp(9));
 
+        ImageView bloatIv = new ImageView(this);
+        loadIconInto(bloatIv, e[0]);
+        LinearLayout.LayoutParams bivLp = new LinearLayout.LayoutParams(dp(40), dp(40));
+        bivLp.setMargins(0, 0, dp(12), 0);
+        row.addView(bloatIv, bivLp);
         LinearLayout texts = new LinearLayout(this);
         texts.setOrientation(LinearLayout.VERTICAL);
         TextView label = text(e[1], 14, TEXT, true);
@@ -1888,6 +2010,9 @@ public class MainActivity extends Activity {
     }
 
     private void selectTab(int idx) {
+        if (idx != 1 && fpsRunning) stopFpsTest(true);
+        licensesOpen = false;
+        if (licensesScroll != null) licensesScroll.setVisibility(View.GONE);
         selectedTab = idx;
         prefs.edit().putInt("tab", idx).apply();
         ScrollView[] scrolls = {homeScroll, hudScroll, monitorScroll,
@@ -2047,7 +2172,7 @@ public class MainActivity extends Activity {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M
                     || Settings.canDrawOverlays(this)) {
                 startOverlayService();
-                appendLog("✓ Live overlay is ON — RAM / temperature will show on top.");
+                appendLog("✓ FPS overlay is ON — current FPS will show on top.");
             } else {
                 appendLog("✗ No overlay permission, skipped. Allow it with the button below.");
             }
@@ -2682,6 +2807,11 @@ public class MainActivity extends Activity {
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(0, dp(9), 0, dp(9));
 
+        ImageView appIv = new ImageView(this);
+        loadIconInto(appIv, e.pkg);
+        LinearLayout.LayoutParams aivLp = new LinearLayout.LayoutParams(dp(40), dp(40));
+        aivLp.setMargins(0, 0, dp(12), 0);
+        row.addView(appIv, aivLp);
         LinearLayout texts = new LinearLayout(this);
         texts.setOrientation(LinearLayout.VERTICAL);
         TextView label = text(e.label, 14, TEXT, true);
@@ -2976,7 +3106,6 @@ public class MainActivity extends Activity {
             AppEntry e = new AppEntry();
             e.pkg = pkg;
             e.label = String.valueOf(ri.loadLabel(pm));
-            try { e.icon = ri.loadIcon(pm); } catch (Exception ignored) {}
             for (String ff : FF_PACKAGES) if (ff.equals(pkg)) e.freeFire = true;
             byPkg.put(pkg, e);
         }
@@ -3023,7 +3152,7 @@ public class MainActivity extends Activity {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             rp.setMargins(0, dp(4), 0, dp(4));
             ImageView iv = new ImageView(this);
-            if (e.icon != null) iv.setImageDrawable(e.icon);
+            loadIconInto(iv, e.pkg);
             row.addView(iv, new LinearLayout.LayoutParams(dp(44), dp(44)));
             LinearLayout texts = new LinearLayout(this);
             texts.setOrientation(LinearLayout.VERTICAL);
@@ -3053,6 +3182,149 @@ public class MainActivity extends Activity {
         if (filtered.size() > shown) {
             gameShowMore.setText("Show more (" + (filtered.size() - shown) + " left)");
         }
+    }
+
+    // ---------- Icon loading (own Glide-style cache) ----------
+
+    /** Show pkg's icon in iv: cache hit is instant; otherwise a placeholder
+     *  shows while the icon decodes on a background thread. The view tag
+     *  guards against stale results when rows are rebuilt/recycled. */
+    private void loadIconInto(final ImageView iv, final String pkg) {
+        iv.setTag(pkg);
+        Bitmap cached = ICON_CACHE.get(pkg);
+        if (cached != null) {
+            iv.setImageBitmap(cached);
+            return;
+        }
+        iv.setImageDrawable(rounded(CARD2, 12, BORDER, 1)); // placeholder
+        synchronized (ICON_WAITERS) {
+            List<WeakReference<ImageView>> waiters = ICON_WAITERS.get(pkg);
+            if (waiters != null) {           // load already in flight: join it
+                waiters.add(new WeakReference<>(iv));
+                return;
+            }
+            waiters = new ArrayList<>();
+            waiters.add(new WeakReference<>(iv));
+            ICON_WAITERS.put(pkg, waiters);
+        }
+        final int targetPx = dp(48);
+        final PackageManager pm = getPackageManager();
+        ICON_EXECUTOR.execute(() -> {
+            Bitmap bmp = null;
+            try {
+                Drawable d = pm.getApplicationIcon(pkg);
+                bmp = drawableToBitmap(d, targetPx);
+            } catch (Exception ignored) {
+                // Icon unavailable: placeholder stays.
+            }
+            if (bmp != null) ICON_CACHE.put(pkg, bmp);
+            final Bitmap result = bmp;
+            MAIN_HANDLER.post(() -> {
+                List<WeakReference<ImageView>> waiters;
+                synchronized (ICON_WAITERS) {
+                    waiters = ICON_WAITERS.remove(pkg);
+                }
+                if (result == null || waiters == null) return;
+                for (WeakReference<ImageView> ref : waiters) {
+                    ImageView target = ref.get();
+                    if (target != null && pkg.equals(target.getTag())) {
+                        target.setImageBitmap(result);
+                    }
+                }
+            });
+        });
+    }
+
+    private Bitmap drawableToBitmap(Drawable d, int targetPx) {
+        if (d instanceof BitmapDrawable) {
+            Bitmap src = ((BitmapDrawable) d).getBitmap();
+            if (src != null) {
+                if (src.getWidth() <= targetPx && src.getHeight() <= targetPx) return src;
+                return Bitmap.createScaledBitmap(src, targetPx, targetPx, true);
+            }
+        }
+        Bitmap bmp = Bitmap.createBitmap(targetPx, targetPx, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bmp);
+        d.setBounds(0, 0, targetPx, targetPx);
+        d.draw(canvas);
+        return bmp;
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= TRIM_MEMORY_RUNNING_LOW) ICON_CACHE.trimToSize(ICON_CACHE.maxSize() / 2);
+        if (level >= TRIM_MEMORY_COMPLETE) ICON_CACHE.evictAll();
+    }
+
+    // ---------- Open Source Licenses page ----------
+
+    private void showLicenses() {
+        licensesOpen = true;
+        ScrollView[] scrolls = {homeScroll, hudScroll, monitorScroll,
+                historyScroll, appsScroll, toolsScroll};
+        for (ScrollView sc : scrolls) if (sc != null) sc.setVisibility(View.GONE);
+        licensesScroll.setVisibility(View.VISIBLE);
+        licensesScroll.scrollTo(0, 0);
+        licensesScroll.setAlpha(0f);
+        licensesScroll.animate().alpha(1f).setDuration(200).start();
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (licensesOpen) {
+            selectTab(5); // back to Settings, bottom nav stays in sync
+            return;
+        }
+        super.onBackPressed();
+    }
+
+    private void buildLicensesPage(LinearLayout root) {
+        LinearLayout c = card(root);
+        sectionTitle(c, "Open Source Licenses", "FF Optimizer EV V1");
+        Button back = ghostButton("‹  Back to Settings", accent);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.setMargins(0, dp(12), 0, dp(4));
+        c.addView(back, blp);
+        back.setOnClickListener(view -> selectTab(5));
+
+        String body =
+                "About this app\n"
+                + "FF Optimizer EV V1 is written in original Java code for this "
+                + "project and built with the Android SDK. No third-party "
+                + "libraries are bundled in this version. In particular, the "
+                + "Glide image loading library (com.github.bumptech.glide) is "
+                + "NOT included: the fast, cached app-icon loading in the Games, "
+                + "App Manager and Bloatware lists is implemented in this app's "
+                + "own code (an in-memory icon cache with background loading), "
+                + "so no Glide, DiskLruCache or GIF decoder/encoder license "
+                + "notices apply to this build. If a third-party library is "
+                + "added in a future version, its name and license will be "
+                + "listed on this page.\n\n"
+                + "Android SDK / Android Open Source Project\n"
+                + "Parts of the Android platform this app is built against are "
+                + "licensed under the Apache License, Version 2.0.\n\n"
+                + "Apache License 2.0 — summary\n"
+                + "You may use, reproduce, modify and distribute the licensed "
+                + "work, in source or object form, provided that you:\n"
+                + "• give recipients a copy of the Apache License 2.0;\n"
+                + "• mark files you changed with a notice saying you changed them;\n"
+                + "• keep copyright, patent, trademark and attribution notices;\n"
+                + "• include readable attribution notices from any NOTICE file "
+                + "that came with the work.\n"
+                + "The license also grants patent rights from contributors, "
+                + "does not grant trademark rights, and provides the work "
+                + "\"AS IS\", without warranties of any kind. Contributors are "
+                + "not liable for damages arising from use of the work.\n\n"
+                + "Full license text:\n"
+                + "http://www.apache.org/licenses/LICENSE-2.0\n\n"
+                + "This page is a summary for convenience and does not replace "
+                + "the full license text at the link above.";
+        TextView t = text(body, 13, MUTED, false);
+        t.setPadding(dp(2), dp(10), dp(2), dp(6));
+        t.setTextIsSelectable(true);
+        c.addView(t);
     }
 
 }

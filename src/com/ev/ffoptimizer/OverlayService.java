@@ -21,6 +21,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.provider.Settings;
+import android.view.Choreographer;
 import android.view.Display;
 import android.view.Gravity;
 import android.view.WindowManager;
@@ -29,9 +30,12 @@ import android.widget.TextView;
 import java.util.Locale;
 
 /**
- * Small live-telemetry overlay: free RAM %, battery temperature, battery %
- * and current display refresh rate. Display-only and non-touchable, so it
- * never blocks the game. Stoppable from the app or its notification.
+ * FPS overlay pill: current display FPS (measured with Choreographer frame
+ * callbacks over a rolling window), plus free RAM % and battery temperature.
+ * Note: this measures the display vsync cadence from outside the game; the
+ * game's exact internal FPS cannot be read by another app. Display-only and
+ * non-touchable, so it never blocks the game. Stoppable from the app or its
+ * notification.
  */
 public class OverlayService extends Service {
 
@@ -55,10 +59,61 @@ public class OverlayService extends Service {
     private final Runnable ticker = new Runnable() {
         @Override
         public void run() {
-            updatePill();
+            updateSecondary();
             handler.postDelayed(this, 2000);
         }
     };
+
+    // Current-FPS measurement: count Choreographer frames over a rolling
+    // ~500 ms window, then FPS = frames / elapsed seconds.
+    private Choreographer choreographer;
+    private boolean fpsRunning = false;
+    private long fpsWindowStartNanos = 0;
+    private int fpsWindowFrames = 0;
+    private int currentFps = -1;
+    private int freePct = -1;
+    private double tempC = 0;
+    private float refreshHz = 0;
+    private final Choreographer.FrameCallback fpsCallback =
+            new Choreographer.FrameCallback() {
+                @Override
+                public void doFrame(long frameTimeNanos) {
+                    if (!fpsRunning) return;
+                    if (fpsWindowStartNanos == 0) {
+                        fpsWindowStartNanos = frameTimeNanos;
+                        fpsWindowFrames = 0;
+                    }
+                    fpsWindowFrames++;
+                    long elapsed = frameTimeNanos - fpsWindowStartNanos;
+                    if (elapsed >= 500_000_000L) {
+                        currentFps = Math.round(
+                                fpsWindowFrames * 1_000_000_000f / elapsed);
+                        fpsWindowStartNanos = frameTimeNanos;
+                        fpsWindowFrames = 0;
+                        renderPill();
+                    }
+                    if (choreographer != null) {
+                        choreographer.postFrameCallback(this);
+                    }
+                }
+            };
+
+    private void startFpsMeter() {
+        if (fpsRunning) return;
+        choreographer = Choreographer.getInstance();
+        fpsRunning = true;
+        fpsWindowStartNanos = 0;
+        fpsWindowFrames = 0;
+        currentFps = -1;
+        choreographer.postFrameCallback(fpsCallback);
+    }
+
+    private void stopFpsMeter() {
+        fpsRunning = false;
+        if (choreographer != null) {
+            choreographer.removeFrameCallback(fpsCallback);
+        }
+    }
 
     @Override
     public IBinder onBind(Intent intent) {
@@ -78,6 +133,7 @@ public class OverlayService extends Service {
                 return START_NOT_STICKY;
             }
             handler.post(ticker);
+            startFpsMeter();
         } else {
             // Settings changed while running: re-read prefs and re-place.
             applyPillSettings();
@@ -92,7 +148,7 @@ public class OverlayService extends Service {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm != null) {
             NotificationChannel ch = new NotificationChannel(
                     CHANNEL_ID, "FF Optimizer EV V1 overlay", NotificationManager.IMPORTANCE_LOW);
-            ch.setDescription("Live RAM / temperature overlay");
+            ch.setDescription("Current FPS overlay");
             nm.createNotificationChannel(ch);
         }
         Intent stop = new Intent(this, OverlayService.class).setAction(ACTION_STOP);
@@ -108,7 +164,7 @@ public class OverlayService extends Service {
                 : new Notification.Builder(this);
         Notification n = b
                 .setContentTitle("FF Optimizer EV V1 overlay ON")
-                .setContentText("RAM / temperature showing over the game")
+                .setContentText("Current FPS showing over the game")
                 .setSmallIcon(android.R.drawable.ic_dialog_info)
                 .setContentIntent(openPi)
                 .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopPi)
@@ -135,7 +191,7 @@ public class OverlayService extends Service {
 
         pill = new TextView(this);
         pill.setTypeface(Typeface.DEFAULT_BOLD);
-        pill.setText("RAM …");
+        pill.setText("FPS …");
 
         int type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -167,7 +223,7 @@ public class OverlayService extends Service {
                 prefs.getInt("accent", 0)));
         accentColor = ACCENTS[accentIdx];
         boolean large = size == 1;
-        pill.setTextSize(large ? 15 : 12);
+        pill.setTextSize(large ? 18 : 14);
         pill.setPadding(dp(large ? 14 : 10), dp(large ? 9 : 6),
                 dp(large ? 14 : 10), dp(large ? 9 : 6));
         GradientDrawable bg = new GradientDrawable();
@@ -184,39 +240,52 @@ public class OverlayService extends Service {
         }
     }
 
-    private void updatePill() {
-        if (pill == null) return;
+    /** Refresh secondary values (RAM %, temperature, refresh rate). */
+    private void updateSecondary() {
         try {
             ActivityManager am =
                     (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
             ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
             if (am != null) am.getMemoryInfo(mi);
-            int freePct = mi.totalMem > 0
-                    ? Math.round(mi.availMem * 100f / mi.totalMem) : 0;
+            freePct = mi.totalMem > 0
+                    ? Math.round(mi.availMem * 100f / mi.totalMem) : -1;
 
-            int battPct = -1;
-            double temp = 0;
             Intent battery = registerReceiver(
                     null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
             if (battery != null) {
-                int level = battery.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
-                int scale = battery.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
-                if (scale > 0) battPct = Math.round(level * 100f / scale);
-                temp = battery.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10.0;
+                tempC = battery.getIntExtra(
+                        BatteryManager.EXTRA_TEMPERATURE, 0) / 10.0;
             }
 
-            float hz = 0;
             if (wm != null) {
                 Display d = wm.getDefaultDisplay();
-                if (d != null) hz = d.getRefreshRate();
+                if (d != null) refreshHz = d.getRefreshRate();
             }
+        } catch (Exception ignored) {
+        }
+        renderPill();
+    }
 
-            pill.setTextColor(temp >= 42 ? Color.rgb(255, 82, 82)
-                    : temp >= 38 ? Color.rgb(255, 176, 0)
-                    : accentColor);
-            pill.setText(String.format(Locale.US,
-                    "RAM %d%% free · %.1f°C · 🔋%d%% · %.0fHz",
-                    freePct, temp, battPct, hz));
+    private void renderPill() {
+        if (pill == null) return;
+        try {
+            int color = accentColor;
+            if (currentFps >= 0 && refreshHz > 0) {
+                float ratio = currentFps / refreshHz;
+                if (ratio < 0.5f) color = Color.rgb(255, 82, 82);
+                else if (ratio < 0.9f) color = Color.rgb(255, 176, 0);
+            }
+            if (tempC >= 42) color = Color.rgb(255, 82, 82);
+            pill.setTextColor(color);
+            String fpsText = currentFps >= 0
+                    ? String.format(Locale.US, "FPS %d", currentFps)
+                    : "FPS …";
+            if (freePct >= 0) {
+                pill.setText(String.format(Locale.US,
+                        "%s  ·  RAM %d%%  ·  %.0f°C", fpsText, freePct, tempC));
+            } else {
+                pill.setText(fpsText);
+            }
         } catch (Exception ignored) {
         }
     }
@@ -224,6 +293,7 @@ public class OverlayService extends Service {
     @Override
     public void onDestroy() {
         running = false;
+        stopFpsMeter();
         handler.removeCallbacks(ticker);
         if (wm != null && pill != null) {
             try { wm.removeView(pill); } catch (Exception ignored) {}

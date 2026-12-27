@@ -1,0 +1,8 @@
+toolchain/
+build/
+catsmoker-ref/
+*.apk
+*.apk.idsig
+*.keystore
+*.muse-github-snapshot-sync.json
+*.muse-github-snapshot-sync.json.tmp-*

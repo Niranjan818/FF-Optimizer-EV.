@@ -5,6 +5,9 @@ import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.AppOpsManager;
 import android.app.NotificationManager;
+import android.app.AlarmManager;
+import android.app.PendingIntent;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -288,6 +291,7 @@ public class MainActivity extends Activity {
         sensStyle = Math.max(0, Math.min(2, prefs.getInt("sens_style", 1)));
         sensDpi = Math.max(320, Math.min(640, prefs.getInt("sens_dpi",
                 getResources().getDisplayMetrics().densityDpi)));
+        cleanupOldAutoBoostSchedule();
         buildUi();
         refreshDevice();
         updateRamUi();
@@ -662,36 +666,58 @@ public class MainActivity extends Activity {
 
         // ---- Optimizer ----
         LinearLayout optCard = card(root);
-        sectionTitle(optCard, "Game Priority optimizer",
-                "Closes background apps, frees RAM, stops interruptions, then launches Free Fire last so the game gets maximum available resources.");
+        sectionTitle(optCard, "One-click optimizer",
+                "One tap closes background apps (frees RAM and CPU), clears this app's "
+                + "cache, and stops interruptions (DND + screen timeout if permitted). "
+                + "Free Fire, Settings, keyboard and phone app are never touched.");
 
+        // ---- ONE-CLICK BOOST: the main, biggest button ----
+        optimizeBtn = new Button(this);
+        optimizeBtn.setText("⚡  ONE-CLICK RAM + CPU BOOST");
+        optimizeBtn.setTextColor(darkOnAccent);
+        optimizeBtn.setTextSize(21);
+        optimizeBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        optimizeBtn.setLetterSpacing(0.02f);
+        optimizeBtn.setAllCaps(false);
+        optimizeBtn.setBackground(primaryBg(
+                new int[]{accent, accent2},
+                new int[]{darken(accent, 0.72f), darken(accent2, 0.72f)}, 18));
+        optimizeBtn.setElevation(dp(6));
+        optimizeBtn.setStateListAnimator(null);
+        pressFx(optimizeBtn);
+        LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(74));
+        olp.setMargins(0, dp(14), 0, dp(6));
+        optCard.addView(optimizeBtn, olp);
+        optimizeBtn.setOnClickListener(view -> runOptimize());
+        TextView oneClickNote = text("One tap = RAM + CPU boost done. Result shows below, "
+                + "and every boost is saved in History.\n"
+                + "CPU boost frees the CPU for the game by closing background apps and "
+                + "stopping this app's own work. Android does not allow overclocking "
+                + "without root, so no fake CPU % claims.", 12, MUTED, false);
+        oneClickNote.setGravity(Gravity.CENTER);
+        oneClickNote.setPadding(dp(2), dp(2), dp(2), dp(4));
+        optCard.addView(oneClickNote);
+
+        // ---- GAME PRIORITY + OPEN FREE FIRE: separate button ----
         primaryBtn = new Button(this);
         primaryBtn.setText("🚀  GAME PRIORITY + OPEN FREE FIRE");
         primaryBtn.setTextColor(darkOnAccent);
-        primaryBtn.setTextSize(18);
+        primaryBtn.setTextSize(17);
         primaryBtn.setTypeface(Typeface.DEFAULT_BOLD);
         primaryBtn.setLetterSpacing(0.02f);
         primaryBtn.setAllCaps(false);
         primaryBtn.setBackground(primaryBg(
-                new int[]{accent, accent2},
-                new int[]{darken(accent, 0.72f), darken(accent2, 0.72f)}, 18));
+                new int[]{ORANGE, Color.rgb(255, 170, 0)},
+                new int[]{Color.rgb(215, 100, 0), Color.rgb(230, 140, 0)}, 18));
         primaryBtn.setElevation(dp(5));
         primaryBtn.setStateListAnimator(null);
         pressFx(primaryBtn);
         LinearLayout.LayoutParams prlp2 = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(66));
-        prlp2.setMargins(0, dp(14), 0, dp(6));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(60));
+        prlp2.setMargins(0, dp(8), 0, dp(6));
         optCard.addView(primaryBtn, prlp2);
         primaryBtn.setOnClickListener(view -> runGamePriorityLaunch());
-
-        optimizeBtn = ghostButton("⚡  RAM BOOST ONLY", accent);
-        optimizeBtn.setTextSize(16);
-        optimizeBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
-        olp.setMargins(0, dp(6), 0, dp(6));
-        optCard.addView(optimizeBtn, olp);
-        optimizeBtn.setOnClickListener(view -> runOptimize());
 
         // ---- Game Priority toggle (persisted) ----
         LinearLayout gpRow = new LinearLayout(this);
@@ -794,7 +820,7 @@ public class MainActivity extends Activity {
         pressFx(openFfBtn);
         openFfBtn.setOnClickListener(view -> openFreeFire());
 
-        logText = text("Ready. Press GAME PRIORITY + OPEN FREE FIRE, or use the separate buttons below.", 13, MUTED, false);
+        logText = text("Ready. Tap ONE-CLICK RAM + CPU BOOST to boost now, or GAME PRIORITY + OPEN FREE FIRE to boost and launch the game.", 13, MUTED, false);
         logText.setBackground(rounded(CARD2, 14, BORDER, 1));
         logText.setPadding(dp(13), dp(11), dp(13), dp(11));
         LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
@@ -1267,6 +1293,39 @@ public class MainActivity extends Activity {
         gamePriorityStatus.setTextColor(on ? accent : MUTED);
     }
 
+
+    /**
+     * v13 had an Auto Boost Schedule; it was removed in favour of the
+     * one-click boost. Cancel any alarm left over from that version and
+     * clear its saved settings, once, on upgrade.
+     */
+    private void cleanupOldAutoBoostSchedule() {
+        try {
+            Intent intent = new Intent();
+            intent.setComponent(new ComponentName(this,
+                    "com.ev.ffoptimizer.AutoBoostReceiver"));
+            intent.setAction("com.ev.ffoptimizer.AUTO_BOOST");
+            int flags = PendingIntent.FLAG_NO_CREATE;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                flags |= PendingIntent.FLAG_IMMUTABLE;
+            }
+            PendingIntent pi = PendingIntent.getBroadcast(this, 4102, intent, flags);
+            if (pi != null) {
+                AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+                if (am != null) am.cancel(pi);
+                pi.cancel();
+            }
+        } catch (Exception ignored) {}
+        prefs.edit()
+                .remove("auto_boost_enabled")
+                .remove("auto_boost_mode")
+                .remove("auto_boost_hour")
+                .remove("auto_boost_minute")
+                .remove("auto_boost_interval_hours")
+                .remove("auto_boost_next_trigger")
+                .apply();
+    }
+
     private boolean gamePriorityEnabled() {
         return prefs.getBoolean("game_priority", true);
     }
@@ -1390,6 +1449,35 @@ public class MainActivity extends Activity {
         });
     }
 
+    /** One /proc/stat CPU sample: {busyJiffies, totalJiffies}, or null. */
+    private long[] cpuSample() {
+        try {
+            java.io.BufferedReader br = new java.io.BufferedReader(
+                    new java.io.FileReader("/proc/stat"));
+            String line = br.readLine();
+            br.close();
+            if (line == null || !line.startsWith("cpu ")) return null;
+            String[] f = line.trim().split("\\s+");
+            long total = 0, idle = 0;
+            for (int i = 1; i < f.length && i <= 8; i++) {
+                long v = Long.parseLong(f[i]);
+                total += v;
+                if (i == 4 || i == 5) idle += v; // idle + iowait
+            }
+            return new long[]{total - idle, total};
+        } catch (Exception e) {
+            return null; // many phones block /proc/stat for apps
+        }
+    }
+
+    /** Busy CPU % between two samples, or -1 if unavailable. */
+    private int cpuBusyPercent(long[] a, long[] b) {
+        if (a == null || b == null) return -1;
+        long dTotal = b[1] - a[1], dBusy = b[0] - a[0];
+        if (dTotal <= 0) return -1;
+        return (int) Math.round(100.0 * Math.max(0, dBusy) / dTotal);
+    }
+
     private void runOptimize() {
         runOptimize(false, null, false);
     }
@@ -1426,12 +1514,17 @@ public class MainActivity extends Activity {
             final String ffPkg = installedFreeFirePackage();
             long totalMem = memInfo().totalMem;
             long availBefore = memInfo().availMem;
-            appendLog((priority ? "🎯 Game Priority started. " : "RAM Boost started. ")
+            appendLog((priority ? "🎯 Game Priority started. " : "RAM + CPU Boost started. ")
                     + "Total RAM: " + fmtBytes(totalMem)
                     + " · Free RAM before: " + fmtBytes(availBefore));
 
+            final long[] cpuBefore = cpuSample();
+            appendLog("CPU: " + Runtime.getRuntime().availableProcessors()
+                    + " cores. CPU boost = closing background apps and stopping "
+                    + "this app's own work, so the game gets the CPU. (No overclock "
+                    + "— Android does not allow that without root.)");
+            for (String w : performanceWarnings()) appendLog(w);
             if (priority) {
-                for (String w : performanceWarnings()) appendLog(w);
                 if (launchAfter && ffPkg == null) {
                     appendLog("⚠ Free Fire was not found on this phone. "
                             + "I will still boost, but there is nothing to launch. "
@@ -1468,11 +1561,10 @@ public class MainActivity extends Activity {
             }
 
             // 2. Free this app's own resources + clear own cache
-            if (priority) {
-                trimOwnResources();
-                appendLog("This app trimmed its icon cache and stopped its "
-                        + "animations, so it uses as little RAM/CPU as possible.");
-            }
+            trimOwnResources();
+            appendLog("This app trimmed its icon cache and stopped its "
+                    + "animations/workers run at low priority, so it uses as "
+                    + "little RAM/CPU as possible.");
             long freed = deleteRecursive(getCacheDir());
             File ext = getExternalCacheDir();
             if (ext != null) freed += deleteRecursive(ext);
@@ -1529,6 +1621,16 @@ public class MainActivity extends Activity {
             System.gc();
             long availAfter = memInfo().availMem;
             long diff = availAfter - availBefore;
+            final int cpuBusy = cpuBusyPercent(cpuBefore, cpuSample());
+            appendLog(cpuBusy >= 0
+                    ? "CPU busy during boost: ~" + cpuBusy + "% across "
+                            + Runtime.getRuntime().availableProcessors()
+                            + " cores (measured from /proc/stat). Background "
+                            + "apps are closed, so that CPU is now free for the game."
+                    : "CPU usage % is not readable on this phone (Android blocks "
+                            + "it for apps), so I will not fake a number. "
+                            + Runtime.getRuntime().availableProcessors()
+                            + " cores are now free of background apps.");
             appendLog("Free RAM now: " + fmtBytes(availAfter) + " / " + fmtBytes(totalMem) + " total"
                     + (diff > 0 ? " (+" + fmtBytes(diff) + " freed)" : ""));
             if (priority) {
@@ -1548,7 +1650,7 @@ public class MainActivity extends Activity {
                 primaryBtn.setEnabled(true);
                 primaryBtn.setText("🚀  GAME PRIORITY + OPEN FREE FIRE");
                 optimizeBtn.setEnabled(true);
-                optimizeBtn.setText("⚡  RAM BOOST ONLY");
+                optimizeBtn.setText("⚡  ONE-CLICK RAM + CPU BOOST");
                 openFfBtn.setEnabled(true);
                 if (gamingSwitch != null) gamingSwitch.setEnabled(true);
                 if (gamePrioritySwitch != null) gamePrioritySwitch.setEnabled(true);
@@ -1559,7 +1661,8 @@ public class MainActivity extends Activity {
                         + (diff > 0
                         ? "+" + fmtBytes(diff) + " free RAM gained"
                         : "Free RAM was already good")
-                        + "  ·  " + sentFinal + " background apps closed");
+                        + "  ·  " + sentFinal + " background apps closed"
+                        + (cpuBusy >= 0 ? "  ·  CPU ~" + cpuBusy + "% busy" : "  ·  CPU freed"));
                 resultCard.setVisibility(View.VISIBLE);
                 refreshDevice();
                 updateFfBatteryButton();
@@ -3230,7 +3333,7 @@ public class MainActivity extends Activity {
         historyListBox = new LinearLayout(this);
         historyListBox.setOrientation(LinearLayout.VERTICAL);
         c.addView(historyListBox);
-        Button boost = ghostButton("⚡  BOOST NOW", accent);
+        Button boost = ghostButton("⚡  ONE-CLICK RAM + CPU BOOST", accent);
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
         blp.setMargins(0, dp(12), 0, 0);
@@ -3254,7 +3357,7 @@ public class MainActivity extends Activity {
         historyListBox.removeAllViews();
         String raw = prefs.getString("boost_history", "");
         if (raw.isEmpty()) {
-            TextView t = text("No boosts yet. Tap BOOST NOW and your "
+            TextView t = text("No boosts yet. Tap ONE-CLICK RAM + CPU BOOST and your "
                     + "result will appear here.", 14, MUTED, false);
             t.setPadding(0, dp(10), 0, dp(4));
             historyListBox.addView(t);
@@ -3275,7 +3378,7 @@ public class MainActivity extends Activity {
                                     boolean priority) {
         String when = new SimpleDateFormat("dd MMM, HH:mm",
                 Locale.getDefault()).format(new Date());
-        String entry = when + (priority ? " • Game Priority" : " • Boost") + " • Freed " + fmtBytes(Math.max(0, diff))
+        String entry = when + (priority ? " • Game Priority" : " • RAM+CPU Boost") + " • Freed " + fmtBytes(Math.max(0, diff))
                 + " • " + closed + " apps closed • Free RAM "
                 + fmtBytes(before) + " → " + fmtBytes(after);
         String old = prefs.getString("boost_history", "");

@@ -89,15 +89,15 @@ public class MainActivity extends Activity {
 
     // Palette: near-black gaming theme, electric green + orange accents
     // GameBoost identity: lime green on deep green-black.
-    private static final int BG = Color.rgb(14, 18, 16);
-    private static final int CARD = Color.rgb(25, 32, 28);
-    private static final int CARD2 = Color.rgb(19, 25, 21);
-    private static final int BORDER = Color.rgb(46, 64, 50);
+    private static final int BG = Color.rgb(10, 14, 22);
+    private static final int CARD = Color.rgb(18, 24, 36);
+    private static final int CARD2 = Color.rgb(14, 19, 29);
+    private static final int BORDER = Color.rgb(42, 54, 72);
     private static final int ORANGE = Color.rgb(255, 122, 0);
     private static final int AMBER = Color.rgb(255, 176, 0);
     private static final int RED = Color.rgb(255, 82, 82);
     private static final int TEXT = Color.rgb(242, 247, 251);
-    private static final int MUTED = Color.rgb(157, 171, 160);
+    private static final int MUTED = Color.rgb(160, 172, 190);
 
     private static final String[] FF_PACKAGES = {
             "com.dts.freefireth",
@@ -163,16 +163,16 @@ public class MainActivity extends Activity {
     private int selectedRam = 2;
     private int selectedProblem = 0;
 
-    // ---- V1 state ----
+    // ---- App state ----
     // Accent palettes: {accent, accent2, text-on-accent}. Read at UI-build
     // time; changing the picker saves the choice and recreates the activity.
     private static final int[][] ACCENT_PALETTES = {
-            {Color.rgb(166, 255, 77), Color.rgb(120, 255, 170), Color.rgb(14, 18, 16)}, // GameBoost green (default)
-            {Color.rgb(255, 140, 0), Color.rgb(255, 190, 0), Color.rgb(32, 16, 0)},    // orange
+            {Color.rgb(212, 175, 55), Color.rgb(245, 214, 123), Color.rgb(24, 18, 4)}, // Heaven Society gold (default)
+            {Color.rgb(166, 255, 77), Color.rgb(120, 255, 170), Color.rgb(14, 18, 16)}, // green
             {Color.rgb(0, 184, 255), Color.rgb(0, 229, 255), Color.rgb(0, 22, 34)},    // cyan
             {Color.rgb(176, 96, 255), Color.rgb(232, 84, 220), Color.WHITE}           // purple
     };
-    private static final String[] ACCENT_NAMES = {"Green", "Orange", "Cyan", "Purple"};
+    private static final String[] ACCENT_NAMES = {"Gold", "Green", "Cyan", "Purple"};
     private int accent = ACCENT_PALETTES[0][0];
     private int accent2 = ACCENT_PALETTES[0][1];
     private int darkOnAccent = ACCENT_PALETTES[0][2];
@@ -201,7 +201,7 @@ public class MainActivity extends Activity {
     private static final LruCache<String, Bitmap> ICON_CACHE = createIconCache();
     private static final int ICON_CACHE_FULL_KB = ICON_CACHE.maxSize();
     // ThreadPoolExecutor (not a fixed pool) so device mode can scale icon
-    // loading threads: Low 1, Mid 2, High 3.
+    // loading threads: Low 1, Mid 1, High 2 (lag-first).
     private static final ThreadPoolExecutor ICON_EXECUTOR =
             (ThreadPoolExecutor) Executors.newFixedThreadPool(3, r -> {
                 Thread t = new Thread(r, "icon-loader");
@@ -237,6 +237,12 @@ public class MainActivity extends Activity {
     private Switch gamePrioritySwitch;
     private TextView gamePriorityStatus;
     private Button ffBatteryBtn;
+    private Button restoreBtn;
+    private TextView protectedStatus;
+    private TextView readyText;
+    private float refreshRateHz = 60f;
+    private boolean gamesPageBuilt = false;
+    private long lastAppsLoadMs = 0;
     private boolean boosting = false;
     private boolean preserveLog = false;
     private Switch gamingSwitch;
@@ -291,7 +297,8 @@ public class MainActivity extends Activity {
         accent = ACCENT_PALETTES[accentIdx][0];
         accent2 = ACCENT_PALETTES[accentIdx][1];
         darkOnAccent = ACCENT_PALETTES[accentIdx][2];
-        selectedTab = Math.max(0, Math.min(5, prefs.getInt("tab", 0)));
+        selectedTab = prefs.getInt("tab", 0);
+        if (selectedTab != 0 && selectedTab != 4 && selectedTab != 5) selectedTab = 0;
         // v17: FPS overlay removed (lag) — clear its old saved settings.
         prefs.edit().remove("overlay_pos").remove("overlay_size").apply();
         sensStyle = Math.max(0, Math.min(2, prefs.getInt("sens_style", 1)));
@@ -323,8 +330,11 @@ public class MainActivity extends Activity {
         refreshUsageUi();
         updateGamingGrants();
         updateFfBatteryButton();
+        updateRestoreButton();
+        updateProtectedStatus();
         // Returning from uninstall / usage-access settings: reload app list.
-        if (resumedOnce && appsLoaded) loadApps();
+        if (resumedOnce && gamesPageBuilt && appsLoaded
+                && System.currentTimeMillis() - lastAppsLoadMs > 60000) loadApps();
         resumedOnce = true;
     }
 
@@ -497,7 +507,7 @@ public class MainActivity extends Activity {
 
         @Override
         protected void onMeasure(int wSpec, int hSpec) {
-            int size = dp(176);
+            int size = dp(132);
             setMeasuredDimension(size, size);
         }
 
@@ -589,20 +599,20 @@ public class MainActivity extends Activity {
         LinearLayout headerRow = new LinearLayout(this);
         headerRow.setOrientation(LinearLayout.HORIZONTAL);
         headerRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView badge = text("⚡", 26, darkOnAccent, true);
-        badge.setGravity(Gravity.CENTER);
-        GradientDrawable badgeBg = new GradientDrawable(
-                GradientDrawable.Orientation.TL_BR, new int[]{accent, accent2});
-        badgeBg.setShape(GradientDrawable.OVAL);
-        badge.setBackground(badgeBg);
-        headerRow.addView(badge, new LinearLayout.LayoutParams(dp(56), dp(56)));
+        ImageView logo = new ImageView(this);
+        int logoId = getResources().getIdentifier(
+                "ic_launcher", "drawable", getPackageName());
+        if (logoId != 0) logo.setImageResource(logoId);
+        logo.setContentDescription("Heaven Society logo");
+        headerRow.addView(logo, new LinearLayout.LayoutParams(dp(64), dp(64)));
 
         LinearLayout headerTexts = new LinearLayout(this);
         headerTexts.setOrientation(LinearLayout.VERTICAL);
         headerTexts.setPadding(dp(14), 0, 0, 0);
-        TextView title = text("FF Optimizer EV V1", 27, TEXT, true);
+        TextView title = text("HEAVEN SOCIETY", 24, TEXT, true);
+        title.setLetterSpacing(0.04f);
         headerTexts.addView(title);
-        headerTexts.addView(text("Get your phone ready for Free Fire", 14,
+        headerTexts.addView(text("Free Fire Game Booster  •  2.0", 14,
                 Color.rgb(170, 220, 205), false));
         headerRow.addView(headerTexts, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -611,7 +621,7 @@ public class MainActivity extends Activity {
         LinearLayout chipRow = new LinearLayout(this);
         chipRow.setOrientation(LinearLayout.HORIZONTAL);
         chipRow.setPadding(0, dp(14), 0, 0);
-        String[] headerChips = {"V1", "RAM BOOST", "BAN-SAFE"};
+        String[] headerChips = {"NO ROOT", "NO ADS", "NO INTERNET"};
         for (String c : headerChips) {
             TextView chip = text(c, 11, accent, true);
             chip.setLetterSpacing(0.06f);
@@ -624,9 +634,11 @@ public class MainActivity extends Activity {
         }
         header.addView(chipRow);
 
+        buildReadyCheckCard(root);
+
         // ---- RAM gauge + device stats ----
         LinearLayout deviceCard = card(root);
-        sectionTitle(deviceCard, "Your phone", null);
+        sectionTitle(deviceCard, "Phone status", null);
         modelText = text("", 13, MUTED, false);
         modelText.setPadding(dp(14), dp(2), 0, dp(4));
         deviceCard.addView(modelText);
@@ -656,41 +668,21 @@ public class MainActivity extends Activity {
         statTile(tileRow2, "TEMPERATURE", v, s); tileTemp = v[0]; tileTempSub = s[0];
         deviceCard.addView(tileRow2);
 
-        LinearLayout tileRow3 = new LinearLayout(this);
-        tileRow3.setOrientation(LinearLayout.HORIZONTAL);
-        statTile(tileRow3, "REFRESH RATE", v, s); tileRefresh = v[0]; tileRefreshSub = s[0];
-        statTile(tileRow3, "DISPLAY", v, s); tileDisplay = v[0]; tileDisplaySub = s[0];
-        deviceCard.addView(tileRow3);
-
-        LinearLayout tileRow4 = new LinearLayout(this);
-        tileRow4.setOrientation(LinearLayout.HORIZONTAL);
-        statTile(tileRow4, "CPU CORES", v, s); tileCpu = v[0]; tileCpuSub = s[0];
-        statTile(tileRow4, "ANDROID", v, s); tileAndroid = v[0]; tileAndroidSub = s[0];
-        deviceCard.addView(tileRow4);
-
-        Button refresh = ghostButton("⟳  Refresh", TEXT);
-        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rlp.setMargins(0, dp(10), 0, 0);
-        deviceCard.addView(refresh, rlp);
-        refresh.setOnClickListener(view -> refreshDevice());
-
         // ---- Low / Mid / High end device mode ----
-        buildDeviceModeCard(root);
-        buildLagFixCard(root);
+        buildDeviceModeCard(toolsRoot);
+        buildLagFixCard(toolsRoot);
 
         // ---- Optimizer ----
         LinearLayout optCard = card(root);
-        sectionTitle(optCard, "One-click optimizer",
-                "One tap closes background apps (frees RAM and CPU), clears this app's "
-                + "cache, and stops interruptions (DND + screen timeout if permitted). "
-                + "Free Fire, Settings, keyboard and phone app are never touched.");
+        sectionTitle(optCard, "Boost",
+                "Closes background apps, clears this app's cache, and stops "
+                + "interruptions. Protected apps are never touched.");
 
         // ---- ONE-CLICK BOOST: the main, biggest button ----
         optimizeBtn = new Button(this);
-        optimizeBtn.setText("⚡  ONE-CLICK RAM + CPU BOOST");
+        optimizeBtn.setText("Boost now");
         optimizeBtn.setTextColor(darkOnAccent);
-        optimizeBtn.setTextSize(21);
+        optimizeBtn.setTextSize(19);
         optimizeBtn.setTypeface(Typeface.DEFAULT_BOLD);
         optimizeBtn.setLetterSpacing(0.02f);
         optimizeBtn.setAllCaps(false);
@@ -705,18 +697,9 @@ public class MainActivity extends Activity {
         olp.setMargins(0, dp(14), 0, dp(6));
         optCard.addView(optimizeBtn, olp);
         optimizeBtn.setOnClickListener(view -> runOptimize());
-        TextView oneClickNote = text("One tap = RAM + CPU boost done. Result shows below, "
-                + "and every boost is saved in History.\n"
-                + "CPU boost frees the CPU for the game by closing background apps and "
-                + "stopping this app's own work. Android does not allow overclocking "
-                + "without root, so no fake CPU % claims.", 12, MUTED, false);
-        oneClickNote.setGravity(Gravity.CENTER);
-        oneClickNote.setPadding(dp(2), dp(2), dp(2), dp(4));
-        optCard.addView(oneClickNote);
-
         // ---- GAME PRIORITY + OPEN FREE FIRE: separate button ----
         primaryBtn = new Button(this);
-        primaryBtn.setText("🚀  GAME PRIORITY + OPEN FREE FIRE");
+        primaryBtn.setText("Boost & Play Free Fire");
         primaryBtn.setTextColor(darkOnAccent);
         primaryBtn.setTextSize(17);
         primaryBtn.setTypeface(Typeface.DEFAULT_BOLD);
@@ -758,22 +741,31 @@ public class MainActivity extends Activity {
             prefs.edit().putBoolean("game_priority", checked).apply();
             updateGamePriorityStatus(checked);
         });
-        TextView gpNote = text("Game Priority: two-pass background-app close, this app trims its own "
-                + "cache/icons and stops its animations, DND + longer screen timeout if permitted, "
-                + "then Free Fire launches last. No overlay runs over the game, "
-                + "so gameplay stays smooth.\n"
-                + "Honest limit: Android does not let one app raise another app's CPU priority "
-                + "without root. This frees RAM/CPU and stops interruptions instead — no fake "
-                + "FPS or performance-percentage claims.", 12, MUTED, false);
+        TextView gpNote = text("Boosts first, then opens Free Fire last. "
+                + "No overlay, no root, no fake FPS claims.", 12, MUTED, false);
         gpNote.setPadding(dp(2), dp(7), dp(2), 0);
         optCard.addView(gpNote);
-        ffBatteryBtn = ghostButton("🔋  Free Fire battery is restricted — fix in settings", AMBER);
+        ffBatteryBtn = ghostButton("🔋  Free Fire battery setting — check in settings", AMBER);
         LinearLayout.LayoutParams fblp2 = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         fblp2.setMargins(0, dp(10), 0, 0);
         ffBatteryBtn.setVisibility(View.GONE);
         optCard.addView(ffBatteryBtn, fblp2);
         ffBatteryBtn.setOnClickListener(view -> openFfBatterySettings());
+
+        restoreBtn = ghostButton("↩  Restore my DND + screen timeout", accent);
+        LinearLayout.LayoutParams rblp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rblp.setMargins(0, dp(8), 0, 0);
+        restoreBtn.setVisibility(View.GONE);
+        optCard.addView(restoreBtn, rblp);
+        restoreBtn.setOnClickListener(view -> {
+            String result = restoreGamingSettings();
+            appendLog(result);
+            Toast.makeText(this, result, Toast.LENGTH_LONG).show();
+            updateRestoreButton();
+            updateGamingGrants();
+        });
 
         stepText = text("", 13, accent, true);
         stepText.setGravity(Gravity.CENTER);
@@ -819,7 +811,7 @@ public class MainActivity extends Activity {
         optCard.addView(resultCard, resLp);
 
         openFfBtn = new Button(this);
-        openFfBtn.setText("🎮  Open Free Fire only");
+        openFfBtn.setText("Open Free Fire only");
         openFfBtn.setTextColor(Color.WHITE);
         openFfBtn.setTextSize(18);
         openFfBtn.setTypeface(Typeface.DEFAULT_BOLD);
@@ -836,7 +828,7 @@ public class MainActivity extends Activity {
         pressFx(openFfBtn);
         openFfBtn.setOnClickListener(view -> openFreeFire());
 
-        logText = text("Ready. Tap ONE-CLICK RAM + CPU BOOST to boost now, or GAME PRIORITY + OPEN FREE FIRE to boost and launch the game.", 13, MUTED, false);
+        logText = text("Ready when you are.", 13, MUTED, false);
         logText.setBackground(rounded(CARD2, 14, BORDER, 1));
         logText.setPadding(dp(13), dp(11), dp(13), dp(11));
         LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
@@ -879,26 +871,9 @@ public class MainActivity extends Activity {
         permCard.addView(vrNote);
 
 
-        // ---- Gaming Mode + battery details (Home) ----
         buildGamingCard(homeRoot);
-        buildBatteryCard(homeRoot);
 
-        // ---- Gaming HUD page: real values + FPS test ----
-        LinearLayout hudCard = card(hudRoot);
-        sectionTitle(hudCard, "Gaming HUD",
-                "Real live readings only — no fake FPS numbers. "
-                + "Display Hz is your screen refresh rate; game FPS depends "
-                + "on the game and your phone.");
-        hudPreview = text("", 17, accent, true);
-        hudPreview.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        hudPreview.setBackground(rounded(BG, 16, BORDER, 1));
-        hudPreview.setPadding(dp(16), dp(16), dp(16), dp(16));
-        LinearLayout.LayoutParams hplp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        hplp.setMargins(0, dp(12), 0, 0);
-        hudCard.addView(hudPreview, hplp);
-
-        LinearLayout liveCard = card(hudRoot);
+        LinearLayout liveCard = card(toolsRoot);
         sectionTitle(liveCard, "FPS test",
                 "Measure this phone's display frame rate inside the app. "
                 + "Nothing runs over the game, so there is no overlay lag.");
@@ -983,61 +958,9 @@ public class MainActivity extends Activity {
         probCard.addView(tipText);
 
         addCardTo(toolsRoot, permCard);
+        buildProtectedAppsCard(toolsRoot);
 
-        // ---- Games page: launcher first, then bloatware + app manager ----
-        buildGamesCard(appsRoot);
-
-        // ---- Bloatware remover (Games page) ----
-        LinearLayout bloatCard = card(appsRoot);
-        sectionTitle(bloatCard, "Bloatware remover",
-                "List of unwanted pre-installed apps. This app never removes anything by itself — "
-                + "every app goes through Android's own confirmation screen.");
-        TextView bloatWarn = text("⚠️ Do not remove important system apps. "
-                + "If you are not sure, check App Info before removing. "
-                + "The app needs permission to see all packages only to show this list.",
-                12, AMBER, false);
-        bloatWarn.setPadding(dp(2), dp(8), dp(2), dp(4));
-        bloatCard.addView(bloatWarn);
-
-        bloatSearch = new EditText(this);
-        bloatSearch.setHint("Search app name or package…");
-        bloatSearch.setHintTextColor(MUTED);
-        bloatSearch.setTextColor(TEXT);
-        bloatSearch.setTextSize(14);
-        bloatSearch.setSingleLine(true);
-        bloatSearch.setInputType(InputType.TYPE_CLASS_TEXT);
-        bloatSearch.setBackground(rounded(CARD2, 14, BORDER, 1));
-        bloatSearch.setPadding(dp(14), dp(10), dp(14), dp(10));
-        LinearLayout.LayoutParams bslp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        bslp.setMargins(0, dp(8), 0, dp(4));
-        bloatCard.addView(bloatSearch, bslp);
-        bloatSearch.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence c, int a, int b, int d) {}
-            @Override public void onTextChanged(CharSequence c, int a, int b, int d) {
-                bloatShown = 30;
-                renderBloat();
-            }
-            @Override public void afterTextChanged(Editable e) {}
-        });
-
-        bloatListBox = new LinearLayout(this);
-        bloatListBox.setOrientation(LinearLayout.VERTICAL);
-        bloatCard.addView(bloatListBox);
-        bloatShowMore = ghostButton("Show more", accent);
-        LinearLayout.LayoutParams smlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        smlp.setMargins(0, dp(8), 0, 0);
-        bloatCard.addView(bloatShowMore, smlp);
-        bloatShowMore.setOnClickListener(view -> {
-            bloatShown += 30;
-            renderBloat();
-        });
-        loadBloatEntries();
-        renderBloat();
-
-        // ---- App manager: all user apps + sizes (Apps) ----
-        buildAppManagerCard(appsRoot);
+        // Games page is built lazily on first open (lighter startup).
 
         // ---- Samsung / GOS section ----
         buildSamsungSection(toolsRoot);
@@ -1045,9 +968,11 @@ public class MainActivity extends Activity {
         addCardTo(toolsRoot, probCard);
         buildThemeCard(toolsRoot);
 
+        buildTrustCard(toolsRoot);
+
         // ---- About / Open Source Licenses (Settings) ----
         LinearLayout aboutCard = card(toolsRoot);
-        sectionTitle(aboutCard, "About", "FF Optimizer EV V1");
+        sectionTitle(aboutCard, "About", "Heaven Society  •  Free Fire Booster 2.0");
         Button licensesBtn = ghostButton("📜  Open Source Licenses", TEXT);
         licensesBtn.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
         LinearLayout.LayoutParams licLp = new LinearLayout.LayoutParams(
@@ -1056,14 +981,11 @@ public class MainActivity extends Activity {
         aboutCard.addView(licensesBtn, licLp);
         licensesBtn.setOnClickListener(view -> showLicenses());
 
-        TextView footer = text("FF Optimizer EV V1  ·  Made for Niranjan ⚡", 12, MUTED, false);
+        TextView footer = text("HEAVEN SOCIETY  •  Free Fire Booster 2.0", 12, MUTED, false);
         footer.setGravity(Gravity.CENTER);
         footer.setPadding(0, dp(10), 0, 0);
         homeRoot.addView(footer);
 
-        // ---- Device Monitor + History pages ----
-        buildMonitorPage(monitorRoot);
-        buildHistoryPage(historyRoot);
 
         // ---- Outer layout: tab content + bottom navigation ----
         LinearLayout outer = new LinearLayout(this);
@@ -1089,12 +1011,13 @@ public class MainActivity extends Activity {
         tabBar.setOrientation(LinearLayout.HORIZONTAL);
         tabBar.setBackground(rounded(CARD2, 0, BORDER, 1));
         tabBar.setPadding(dp(10), dp(8), dp(10), dp(10));
-        String[] tabLabels = {"⌂\nHome", "◉\nHUD", "▤\nMonitor", "↺\nHistory", "▶\nGames", "⚙\nSettings"};
+        String[] tabLabels = {"Home", "Games", "Settings"};
+        int[] tabPages = {0, 4, 5};
         for (int i = 0; i < tabLabels.length; i++) {
-            final int idx = i;
+            final int idx = tabPages[i];
             Button tb = new Button(this);
             tb.setText(tabLabels[i]);
-            tb.setTextSize(11);
+            tb.setTextSize(14);
             tb.setAllCaps(false);
             tb.setMinHeight(dp(52));
             tb.setMinimumWidth(0);
@@ -1148,6 +1071,10 @@ public class MainActivity extends Activity {
     }
 
     private void refreshDevice() {
+        refreshDevice(false);
+    }
+
+    private void refreshDevice(boolean forceMonitor) {
         ActivityManager.MemoryInfo mi = memInfo();
         StatFs stat = new StatFs(Environment.getDataDirectory().getPath());
         long freeStorage = stat.getAvailableBytes();
@@ -1179,7 +1106,7 @@ public class MainActivity extends Activity {
                     Math.round(freePct * 100), hTemp, hLevel, hHz));
             hudPreview.setTextColor(hTemp >= 42 ? RED : hTemp >= 38 ? AMBER : accent);
         }
-        updateMonitorValues(mi, freeStorage, totalStorage);
+        updateMonitorValues(mi, freeStorage, totalStorage, forceMonitor);
         modelText.setText(Build.MANUFACTURER + " " + Build.MODEL
                 + "  ·  Android " + Build.VERSION.RELEASE);
         tileRam.setText(fmtBytes(mi.totalMem));
@@ -1187,35 +1114,13 @@ public class MainActivity extends Activity {
         tileStorage.setText(fmtBytes(freeStorage));
         tileStorageSub.setText(fmtBytes(totalStorage) + " total");
 
-        // Performance dashboard: refresh rate, display, CPU, Android
         try {
             WindowManager wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
             Display display = wm != null ? wm.getDefaultDisplay() : null;
-            if (display != null) {
-                float hz = display.getRefreshRate();
-                tileRefresh.setText(String.format(Locale.US, "%.0f Hz", hz));
-                StringBuilder modes = new StringBuilder();
-                Display.Mode[] supported = display.getSupportedModes();
-                java.util.TreeSet<Integer> rates = new java.util.TreeSet<>();
-                for (Display.Mode m : supported) rates.add(Math.round(m.getRefreshRate()));
-                for (int r : rates) {
-                    if (modes.length() > 0) modes.append(" / ");
-                    modes.append(r);
-                }
-                tileRefreshSub.setText("Supports: " + modes + " Hz");
-                Display.Mode mode = display.getMode();
-                tileDisplay.setText(mode.getPhysicalWidth() + "×" + mode.getPhysicalHeight());
+            if (display != null && display.getRefreshRate() > 0) {
+                refreshRateHz = display.getRefreshRate();
             }
-        } catch (Exception ignored) {
-            tileRefresh.setText("—");
-            tileDisplay.setText("—");
-        }
-        tileDisplaySub.setText(getResources().getDisplayMetrics().densityDpi + " DPI density");
-        int cores = Runtime.getRuntime().availableProcessors();
-        tileCpu.setText(String.valueOf(cores));
-        tileCpuSub.setText("cores");
-        tileAndroid.setText(Build.VERSION.RELEASE);
-        tileAndroidSub.setText("API " + Build.VERSION.SDK_INT + " · " + Build.MANUFACTURER);
+        } catch (Exception ignored) {}
 
         Intent battery = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
         if (battery != null) {
@@ -1240,17 +1145,316 @@ public class MainActivity extends Activity {
             tileTemp.setText("—");
             tileTempSub.setText("Unknown");
         }
+        updateReadyCheck();
     }
 
     // ---------- Optimizer ----------
 
     private void appendLog(final String line) {
         runOnUiThread(() -> {
+            if (logText == null || stepText == null) return;
             String cur = logText.getText().toString();
             logText.setText(cur.isEmpty() ? line : cur + "\n" + line);
             String step = line.length() > 64 ? line.substring(0, 64) + "…" : line;
             stepText.setText(step);
         });
+    }
+
+
+
+    // ---------- Ready Check (compact, honest status) ----------
+
+    private void buildReadyCheckCard(LinearLayout parent) {
+        LinearLayout c = card(parent);
+        sectionTitle(c, "Ready check", null);
+        readyText = text("Checking your phone…", 13, MUTED, false);
+        readyText.setPadding(dp(14), dp(6), dp(14), dp(4));
+        c.addView(readyText);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(dp(14), dp(8), dp(14), dp(2));
+        Button storage = ghostButton("Free Fire storage", TEXT);
+        storage.setOnClickListener(view -> openFreeFireStorageSettings());
+        row.addView(storage, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button display = ghostButton("Display settings", TEXT);
+        display.setOnClickListener(view -> openDisplaySettings());
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        dlp.setMargins(dp(8), 0, 0, 0);
+        row.addView(display, dlp);
+        c.addView(row);
+    }
+
+    private String networkSummary() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager)
+                    getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return "Unknown";
+            Network n = cm.getActiveNetwork();
+            if (n == null) return "No connection";
+            NetworkCapabilities cap = cm.getNetworkCapabilities(n);
+            if (cap == null) return "Connected";
+            String type = cap.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                    ? "Wi-Fi"
+                    : cap.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                            ? "Mobile data" : "Connected";
+            int kbps = cap.getLinkDownstreamBandwidthKbps();
+            if (kbps > 0) {
+                type += String.format(Locale.US, " (~%.0f Mbps link)", kbps / 1000.0);
+            }
+            return type;
+        } catch (Exception e) {
+            return "Unknown";
+        }
+    }
+
+    private void updateReadyCheck() {
+        if (readyText == null) return;
+        try {
+            ActivityManager.MemoryInfo mi = memInfo();
+            int freePct = mi.totalMem > 0
+                    ? Math.round(100f * mi.availMem / mi.totalMem) : 0;
+            StatFs stat = new StatFs(Environment.getDataDirectory().getPath());
+            long freeStorage = stat.getAvailableBytes();
+            int battPct = -1;
+            double temp = 0;
+            Intent battery = registerReceiver(null,
+                    new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (battery != null) {
+                int level = battery.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+                int scale = battery.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+                if (level >= 0 && scale > 0) battPct = Math.round(level * 100f / scale);
+                temp = battery.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10.0;
+            }
+            String ff = installedFreeFirePackage();
+            int warnings = performanceWarnings().size();
+            StringBuilder sb = new StringBuilder();
+            sb.append(ff != null ? "✓ Free Fire found" : "⚠ Free Fire not found");
+            sb.append("  •  RAM ").append(freePct).append("% free");
+            if (battPct >= 0) {
+                sb.append("\nBattery ").append(battPct).append("%");
+                sb.append(String.format(Locale.US, "  •  %.0f°C", temp));
+            }
+            sb.append("  •  ").append(String.format(Locale.US, "%.0f Hz", refreshRateHz));
+            sb.append("\n").append(networkSummary());
+            sb.append("  •  Storage ").append(fmtBytes(freeStorage)).append(" free");
+            sb.append("\nProtected apps: ").append(protectedPackages().size());
+            sb.append(warnings == 0
+                    ? "  •  ✓ No warnings"
+                    : "  •  ⚠ " + warnings + " warning(s) — see Boost log");
+            String history = prefs.getString("boost_history", "");
+            if (!history.isEmpty()) {
+                sb.append("\nLast boost: ").append(history.split("\n")[0]);
+            }
+            readyText.setText(sb.toString());
+            readyText.setTextColor(warnings == 0 && ff != null ? TEXT : AMBER);
+        } catch (Exception ignored) {
+            readyText.setText("Status unavailable right now. Tap Boost when ready.");
+        }
+    }
+
+    private void openFreeFireStorageSettings() {
+        String pkg = installedFreeFirePackage();
+        if (pkg == null) {
+            Toast.makeText(this, "Free Fire was not found on this phone.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        openSettings(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:" + pkg));
+        Toast.makeText(this,
+                "Open Storage here if you want to clear Free Fire cache. "
+                        + "Do not clear data unless you know your login.",
+                Toast.LENGTH_LONG).show();
+    }
+
+    private void openDisplaySettings() {
+        try {
+            startActivity(new Intent(Settings.ACTION_DISPLAY_SETTINGS));
+            Toast.makeText(this,
+                    "Set refresh rate to the highest your phone stays cool at.",
+                    Toast.LENGTH_LONG).show();
+        } catch (Exception e) {
+            openSettings(Settings.ACTION_SETTINGS, null);
+        }
+    }
+
+    // ---------- Trust card ----------
+
+    private void buildTrustCard(LinearLayout parent) {
+        LinearLayout c = card(parent);
+        sectionTitle(c, "Trust & privacy", null);
+        TextView t = text(
+                "• No internet, no ads, no account, no tracking\n"
+                + "• No root, no overlay, no game-file changes\n"
+                + "• Protected apps are never closed by Boost\n"
+                + "• DND + screen timeout can be restored anytime\n"
+                + "• Uninstall always uses Android's own screen\n"
+                + "• Everything stays on this phone",
+                13, MUTED, false);
+        t.setPadding(dp(14), dp(8), dp(14), dp(4));
+        c.addView(t);
+    }
+
+    // ---------- Protected apps (boost allowlist) ----------
+
+    private static final String PREF_PROTECTED_PACKAGES = "protected_packages";
+    private static final String PREF_SAVED_DND_FILTER = "saved_dnd_filter";
+    private static final String PREF_SAVED_SCREEN_TIMEOUT = "saved_screen_timeout";
+
+    /** Packages the user chose to protect. Boost must never close these. */
+    private Set<String> protectedPackages() {
+        try {
+            Set<String> saved = prefs.getStringSet(PREF_PROTECTED_PACKAGES, null);
+            return saved == null ? new HashSet<>() : new HashSet<>(saved);
+        } catch (Exception e) {
+            return new HashSet<>();
+        }
+    }
+
+    private boolean isProtectedPackage(String pkg) {
+        return pkg != null && protectedPackages().contains(pkg);
+    }
+
+    private void setProtectedPackage(String pkg, boolean protect) {
+        if (pkg == null) return;
+        Set<String> updated = protectedPackages();
+        if (protect) updated.add(pkg); else updated.remove(pkg);
+        prefs.edit().putStringSet(PREF_PROTECTED_PACKAGES, updated).apply();
+        updateProtectedStatus();
+    }
+
+    private void buildProtectedAppsCard(LinearLayout parent) {
+        LinearLayout c = card(parent);
+        sectionTitle(c, "🛡 Protected apps",
+                "Boost never closes protected apps. Use this for recorder, "
+                + "messaging, banking, or any app that must keep running.");
+        protectedStatus = text("", 13, MUTED, false);
+        protectedStatus.setPadding(dp(2), dp(10), dp(2), dp(4));
+        c.addView(protectedStatus);
+        TextView how = text("How: open Games → App manager, find the app, "
+                + "and tap Protect. Tap Protected again to remove it.",
+                12, MUTED, false);
+        how.setPadding(dp(2), dp(4), dp(2), dp(4));
+        c.addView(how);
+        Button clear = ghostButton("Clear protected apps", TEXT);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.setMargins(0, dp(8), 0, 0);
+        c.addView(clear, clp);
+        clear.setOnClickListener(view -> {
+            prefs.edit().remove(PREF_PROTECTED_PACKAGES).apply();
+            updateProtectedStatus();
+            if (appsLoaded) renderApps();
+            Toast.makeText(this, "Protected apps cleared", Toast.LENGTH_SHORT).show();
+        });
+        updateProtectedStatus();
+    }
+
+    private void updateProtectedStatus() {
+        if (protectedStatus == null) return;
+        int count = protectedPackages().size();
+        protectedStatus.setText(count == 0
+                ? "No apps protected yet. Recorder and messaging apps can be closed by Boost until you protect them."
+                : count + (count == 1 ? " app is" : " apps are")
+                        + " protected from Boost.");
+        protectedStatus.setTextColor(count == 0 ? AMBER : accent);
+        updateReadyCheck();
+    }
+
+    // ---------- DND + screen timeout save / restore ----------
+
+    /**
+     * Remember the user's own DND filter and screen timeout the first time
+     * this app is about to change them. Later boosts keep the original
+     * values, so Restore always returns to the user's real settings.
+     */
+    private void saveGamingSettingsIfNeeded() {
+        try {
+            NotificationManager nm = (NotificationManager)
+                    getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null && nm.isNotificationPolicyAccessGranted()
+                    && !prefs.contains(PREF_SAVED_DND_FILTER)) {
+                prefs.edit().putInt(PREF_SAVED_DND_FILTER,
+                        nm.getCurrentInterruptionFilter()).apply();
+            }
+        } catch (Exception ignored) {}
+        try {
+            if (Settings.System.canWrite(this)
+                    && !prefs.contains(PREF_SAVED_SCREEN_TIMEOUT)) {
+                int current = Settings.System.getInt(getContentResolver(),
+                        Settings.System.SCREEN_OFF_TIMEOUT, -1);
+                if (current > 0) {
+                    prefs.edit().putInt(PREF_SAVED_SCREEN_TIMEOUT, current).apply();
+                }
+            }
+        } catch (Exception ignored) {}
+        runOnUiThread(this::updateRestoreButton);
+    }
+
+    private boolean hasSavedGamingSettings() {
+        return prefs.contains(PREF_SAVED_DND_FILTER)
+                || prefs.contains(PREF_SAVED_SCREEN_TIMEOUT);
+    }
+
+    private void updateRestoreButton() {
+        if (restoreBtn != null) {
+            restoreBtn.setVisibility(hasSavedGamingSettings()
+                    ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    /** Restore saved DND/timeout. Keeps a saved value if permission is missing. */
+    private String restoreGamingSettings() {
+        boolean restoredDnd = false;
+        boolean restoredTimeout = false;
+        boolean blocked = false;
+        try {
+            if (prefs.contains(PREF_SAVED_DND_FILTER)) {
+                NotificationManager nm = (NotificationManager)
+                        getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null && nm.isNotificationPolicyAccessGranted()) {
+                    nm.setInterruptionFilter(
+                            prefs.getInt(PREF_SAVED_DND_FILTER,
+                                    NotificationManager.INTERRUPTION_FILTER_ALL));
+                    prefs.edit().remove(PREF_SAVED_DND_FILTER).apply();
+                    restoredDnd = true;
+                } else {
+                    blocked = true;
+                }
+            }
+        } catch (Exception e) {
+            blocked = true;
+        }
+        try {
+            if (prefs.contains(PREF_SAVED_SCREEN_TIMEOUT)) {
+                int saved = prefs.getInt(PREF_SAVED_SCREEN_TIMEOUT, -1);
+                if (saved > 0 && Settings.System.canWrite(this)) {
+                    Settings.System.putInt(getContentResolver(),
+                            Settings.System.SCREEN_OFF_TIMEOUT, saved);
+                    prefs.edit().remove(PREF_SAVED_SCREEN_TIMEOUT).apply();
+                    restoredTimeout = true;
+                } else if (saved > 0) {
+                    blocked = true;
+                } else {
+                    prefs.edit().remove(PREF_SAVED_SCREEN_TIMEOUT).apply();
+                }
+            }
+        } catch (Exception e) {
+            blocked = true;
+        }
+        updateRestoreButton();
+        if (blocked) {
+            return "Could not restore everything yet — please give the DND / "
+                    + "screen timeout permission again, then tap Restore.";
+        }
+        if (restoredDnd && restoredTimeout) {
+            return "✓ Your DND and screen timeout are restored.";
+        }
+        if (restoredDnd) return "✓ Your DND setting is restored.";
+        if (restoredTimeout) return "✓ Your screen timeout is restored.";
+        return "Nothing to restore — your settings were not changed.";
     }
 
     private Set<String> excludedPackages() {
@@ -1262,6 +1466,25 @@ public class MainActivity extends Activity {
         ex.add("com.android.phone");
         ex.add("com.google.android.dialer");
         ex.add("com.android.dialer");
+        ex.addAll(protectedPackages());
+        try {
+            String sms = Settings.Secure.getString(getContentResolver(),
+                    "sms_default_application");
+            if (sms != null && !sms.isEmpty()) ex.add(sms);
+        } catch (Exception ignored) {}
+        try {
+            Intent home = new Intent(Intent.ACTION_MAIN);
+            home.addCategory(Intent.CATEGORY_HOME);
+            ResolveInfo ri = getPackageManager().resolveActivity(
+                    home, PackageManager.MATCH_DEFAULT_ONLY);
+            if (ri != null && ri.activityInfo != null) ex.add(ri.activityInfo.packageName);
+        } catch (Exception ignored) {}
+        try {
+            Intent web = new Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"));
+            ResolveInfo ri = getPackageManager().resolveActivity(
+                    web, PackageManager.MATCH_DEFAULT_ONLY);
+            if (ri != null && ri.activityInfo != null) ex.add(ri.activityInfo.packageName);
+        } catch (Exception ignored) {}
         try {
             String ime = Settings.Secure.getString(getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD);
             if (ime != null && ime.contains("/")) ex.add(ime.substring(0, ime.indexOf('/')));
@@ -1463,7 +1686,9 @@ public class MainActivity extends Activity {
             try {
                 ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
                 if ((ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0) continue;
-            } catch (Exception ignored) {}
+            } catch (Exception ignored) {
+                continue; // Unknown package state: do not close it.
+            }
             am.killBackgroundProcesses(pkg);
             sent++;
         }
@@ -1528,9 +1753,9 @@ public class MainActivity extends Activity {
         if (boosting) return;
         boosting = true;
         primaryBtn.setEnabled(false);
-        primaryBtn.setText(priority ? "🎯  GAME PRIORITY…" : "🚀  BOOSTING…");
+        primaryBtn.setText(priority ? "Preparing game…" : "Boosting…");
         optimizeBtn.setEnabled(false);
-        optimizeBtn.setText("⚡  BOOSTING…");
+        optimizeBtn.setText("Boosting…");
         openFfBtn.setEnabled(false);
         if (gamingSwitch != null) gamingSwitch.setEnabled(false);
         if (gamePrioritySwitch != null) gamePrioritySwitch.setEnabled(false);
@@ -1571,10 +1796,11 @@ public class MainActivity extends Activity {
                             + "I will still boost, but there is nothing to launch. "
                             + "Please check if Free Fire is installed.");
                 } else if (ffPkg != null && freeFireBatteryRestricted(ffPkg)) {
-                    appendLog("⚠ Free Fire battery is restricted by Android battery "
-                            + "optimization — this can throttle the game. Use the "
-                            + "\"Free Fire battery is restricted\" button below the "
-                            + "Game Priority switch and set Free Fire to Unrestricted.");
+                    appendLog("ℹ Free Fire uses Android's normal battery optimization "
+                            + "(it is not set to Unrestricted). That is normal for most apps; "
+                            + "only change it in the battery button below if Android is "
+                            + "actually throttling the game, because Unrestricted can use "
+                            + "more battery.");
                 } else if (ffPkg != null) {
                     appendLog("✓ Free Fire battery is unrestricted.");
                 }
@@ -1589,7 +1815,8 @@ public class MainActivity extends Activity {
             try {
                 sent = killBackgroundAppsPass();
                 appendLog(sent + " background apps were asked to close. "
-                        + "(Free Fire, Settings, keyboard and phone app were not touched.)");
+                        + "(Free Fire, Settings, keyboard, phone app and "
+                        + protectedPackages().size() + " protected app(s) were not touched.)");
                 try { Thread.sleep(effectiveMode == DeviceMode.LOW ? 900
                         : effectiveMode == DeviceMode.MID ? 600 : 450); }
                 catch (InterruptedException ignored) {}
@@ -1613,12 +1840,14 @@ public class MainActivity extends Activity {
             if (ext != null) freed += deleteRecursive(ext);
             appendLog("Cleared this app's cache (" + fmtBytes(freed) + ").");
 
-            // 3. Do Not Disturb
+            // 3. Do Not Disturb (save the user's own settings first)
+            saveGamingSettingsIfNeeded();
             try {
                 NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
                 if (nm != null && nm.isNotificationPolicyAccessGranted()) {
                     nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_PRIORITY);
-                    appendLog("Do Not Disturb is ON — notifications will not disturb you while gaming.");
+                    appendLog("Do Not Disturb is ON — notifications will not disturb you while gaming. "
+                            + "Use Restore on Home, or turn Gaming Mode OFF, to get your old setting back.");
                 } else {
                     appendLog("DND permission is not given yet. Allow it once with the button in the Tools tab or Gaming Mode card, then this will turn ON automatically.");
                 }
@@ -1633,7 +1862,8 @@ public class MainActivity extends Activity {
                     Settings.System.putInt(getContentResolver(),
                             Settings.System.SCREEN_OFF_TIMEOUT, minutes * 60 * 1000);
                     appendLog("Screen timeout set to " + minutes
-                            + " minutes — the screen will not turn off during the game.");
+                            + " minutes — the screen will not turn off during the game. "
+                            + "Your old timeout is saved for Restore.");
                 } else {
                     appendLog("Screen timeout permission is not given, so I skipped it. If you want it, allow it with the button in the Tools tab.");
                 }
@@ -1673,9 +1903,9 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 boosting = false;
                 primaryBtn.setEnabled(true);
-                primaryBtn.setText("🚀  GAME PRIORITY + OPEN FREE FIRE");
+                primaryBtn.setText("Boost & Play Free Fire");
                 optimizeBtn.setEnabled(true);
-                optimizeBtn.setText("⚡  ONE-CLICK RAM + CPU BOOST");
+                optimizeBtn.setText("Boost now");
                 openFfBtn.setEnabled(true);
                 if (gamingSwitch != null) gamingSwitch.setEnabled(true);
                 if (gamePrioritySwitch != null) gamePrioritySwitch.setEnabled(true);
@@ -1689,6 +1919,7 @@ public class MainActivity extends Activity {
                         + "  ·  " + sentFinal + " background apps closed"
                         + (cpuBusy >= 0 ? "  ·  CPU ~" + cpuBusy + "% busy" : "  ·  CPU freed"));
                 resultCard.setVisibility(View.VISIBLE);
+                updateRestoreButton();
                 refreshDevice();
                 updateFfBatteryButton();
                 if (onDone != null) onDone.run();
@@ -2308,7 +2539,7 @@ public class MainActivity extends Activity {
         parent.addView(row);
     }
 
-    // ---------- V1 helpers ----------
+    // ---------- UI helpers ----------
 
     private int darken(int color, float factor) {
         return Color.rgb(
@@ -2321,23 +2552,11 @@ public class MainActivity extends Activity {
         return Color.argb(alpha, Color.red(accent), Color.green(accent), Color.blue(accent));
     }
 
-    /** Haptic tick + subtle press scale; returns false so clicks still fire. */
+    /** Haptic tick only; returns false so clicks still fire. */
     private void pressFx(final View v) {
         v.setOnTouchListener((view, event) -> {
             if (event.getAction() == MotionEvent.ACTION_DOWN) {
                 view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-                if (effectiveMode != DeviceMode.LOW) {
-                    view.animate().scaleX(0.98f).scaleY(0.98f)
-                            .setDuration(effectiveMode == DeviceMode.MID ? 40 : 60)
-                            .start();
-                }
-            } else if (event.getAction() == MotionEvent.ACTION_UP
-                    || event.getAction() == MotionEvent.ACTION_CANCEL) {
-                if (effectiveMode != DeviceMode.LOW) {
-                    view.animate().scaleX(1f).scaleY(1f)
-                            .setDuration(effectiveMode == DeviceMode.MID ? 60 : 90)
-                            .start();
-                }
             }
             return false;
         });
@@ -2360,7 +2579,8 @@ public class MainActivity extends Activity {
     }
 
     private void selectTab(int idx) {
-        if (idx != 1 && fpsRunning) stopFpsTest(true);
+        if (idx != 5 && fpsRunning) stopFpsTest(true);
+        if (idx == 4) ensureGamesPageBuilt();
         licensesOpen = false;
         if (licensesScroll != null) licensesScroll.setVisibility(View.GONE);
         selectedTab = idx;
@@ -2369,28 +2589,13 @@ public class MainActivity extends Activity {
                 historyScroll, appsScroll, toolsScroll};
         for (int i = 0; i < scrolls.length; i++) {
             if (scrolls[i] == null) continue;
-            boolean vis = i == idx;
-            scrolls[i].setVisibility(vis ? View.VISIBLE : View.GONE);
-            if (vis) {
-                if (effectiveMode == DeviceMode.LOW) {
-                    scrolls[i].animate().cancel();
-                    scrolls[i].setAlpha(1f);
-                    scrolls[i].setTranslationY(0);
-                } else {
-                    scrolls[i].setAlpha(0f);
-                    scrolls[i].setTranslationY(
-                            dp(effectiveMode == DeviceMode.MID ? 3 : 6));
-                    scrolls[i].animate().alpha(1f).translationY(0)
-                            .setDuration(effectiveMode == DeviceMode.MID ? 80 : 140)
-                            .start();
-                }
-            }
+            scrolls[i].setVisibility(i == idx ? View.VISIBLE : View.GONE);
         }
-        if (idx == 2) refreshDevice();
-        if (idx == 3) renderHistory();
+        if (idx == 0) refreshDevice(true);
+        int[] tabPages = {0, 4, 5};
         for (int i = 0; i < tabButtons.size(); i++) {
             Button b = tabButtons.get(i);
-            if (i == idx) {
+            if (i < tabPages.length && tabPages[i] == idx) {
                 b.setBackground(primaryBg(new int[]{accent, accent2},
                         new int[]{darken(accent, 0.72f), darken(accent2, 0.72f)}, 16));
                 b.setTextColor(darkOnAccent);
@@ -2401,6 +2606,73 @@ public class MainActivity extends Activity {
                 b.setTypeface(Typeface.DEFAULT);
             }
         }
+    }
+
+
+    /** Build the heavier Games page only when it is first opened. */
+    private void ensureGamesPageBuilt() {
+        if (gamesPageBuilt) return;
+        gamesPageBuilt = true;
+        // ---- Games page: launcher first, then bloatware + app manager ----
+        buildGamesCard(appsRoot);
+
+        // ---- Bloatware remover (Games page) ----
+        LinearLayout bloatCard = card(appsRoot);
+        sectionTitle(bloatCard, "Bloatware remover",
+                "List of unwanted pre-installed apps. This app never removes anything by itself — "
+                + "every app goes through Android's own confirmation screen.");
+        TextView bloatWarn = text("⚠️ Do not remove important system apps. "
+                + "If you are not sure, check App Info before removing. "
+                + "The app needs permission to see all packages only to show this list.",
+                12, AMBER, false);
+        bloatWarn.setPadding(dp(2), dp(8), dp(2), dp(4));
+        bloatCard.addView(bloatWarn);
+
+        bloatSearch = new EditText(this);
+        bloatSearch.setHint("Search app name or package…");
+        bloatSearch.setHintTextColor(MUTED);
+        bloatSearch.setTextColor(TEXT);
+        bloatSearch.setTextSize(14);
+        bloatSearch.setSingleLine(true);
+        bloatSearch.setInputType(InputType.TYPE_CLASS_TEXT);
+        bloatSearch.setBackground(rounded(CARD2, 14, BORDER, 1));
+        bloatSearch.setPadding(dp(14), dp(10), dp(14), dp(10));
+        LinearLayout.LayoutParams bslp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bslp.setMargins(0, dp(8), 0, dp(4));
+        bloatCard.addView(bloatSearch, bslp);
+        bloatSearch.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence c, int a, int b, int d) {}
+            @Override public void onTextChanged(CharSequence c, int a, int b, int d) {
+                bloatShown = 30;
+                renderBloat();
+            }
+            @Override public void afterTextChanged(Editable e) {}
+        });
+
+        bloatListBox = new LinearLayout(this);
+        bloatListBox.setOrientation(LinearLayout.VERTICAL);
+        bloatCard.addView(bloatListBox);
+        bloatShowMore = ghostButton("Show more", accent);
+        LinearLayout.LayoutParams smlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        smlp.setMargins(0, dp(8), 0, 0);
+        bloatCard.addView(bloatShowMore, smlp);
+        bloatShowMore.setOnClickListener(view -> {
+            bloatShown += 30;
+            renderBloat();
+        });
+        TextView bloatLoading = text("Loading…", 13, MUTED, false);
+        bloatLoading.setPadding(dp(2), dp(10), dp(2), dp(4));
+        bloatListBox.addView(bloatLoading);
+        new Thread(() -> {
+            loadBloatEntries();
+            runOnUiThread(this::renderBloat);
+        }).start();
+
+        // ---- App manager: all user apps + sizes (Apps) ----
+        buildAppManagerCard(appsRoot);
+
     }
 
     // ---------- Low / Mid / High end device mode ----------
@@ -2476,7 +2748,7 @@ public class MainActivity extends Activity {
                         + "• Keep at least 2 GB storage free\n"
                         + "• Do not play while charging; remove the cover "
                         + "if it heats\n"
-                        + "• Tap ONE-CLICK BOOST (or Game Priority) before "
+                        + "• Tap Boost & Play before "
                         + "every session";
             case DeviceMode.HIGH:
                 return "🚀 High-end gameplay tips:\n"
@@ -2702,6 +2974,7 @@ public class MainActivity extends Activity {
         stepText.setVisibility(View.GONE);
         if (on) {
             appendLog("🎮 Turning Gaming Mode ON…");
+            saveGamingSettingsIfNeeded();
             // 1. DND
             try {
                 NotificationManager nm = (NotificationManager)
@@ -2742,18 +3015,23 @@ public class MainActivity extends Activity {
             }
         } else {
             appendLog("🎮 Turning Gaming Mode OFF…");
-            try {
-                NotificationManager nm = (NotificationManager)
-                        getSystemService(Context.NOTIFICATION_SERVICE);
-                if (nm != null && nm.isNotificationPolicyAccessGranted()) {
-                    nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_ALL);
-                    appendLog("✓ DND is back to normal — notifications will come.");
-                } else {
-                    appendLog("No DND permission, so I could not change it.");
+            if (hasSavedGamingSettings()) {
+                appendLog(restoreGamingSettings());
+            } else {
+                try {
+                    NotificationManager nm = (NotificationManager)
+                            getSystemService(Context.NOTIFICATION_SERVICE);
+                    if (nm != null && nm.isNotificationPolicyAccessGranted()) {
+                        nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_ALL);
+                        appendLog("✓ DND is back to normal — notifications will come.");
+                    } else {
+                        appendLog("No DND permission, so I could not change it.");
+                    }
+                } catch (Exception e) {
+                    appendLog("Could not restore DND.");
                 }
-            } catch (Exception e) {
-                appendLog("Could not restore DND.");
             }
+            updateRestoreButton();
             gamingStatus.setText("Gaming Mode is OFF.");
             gamingStatus.setTextColor(MUTED);
             updateGamingGrants();
@@ -3159,6 +3437,7 @@ public class MainActivity extends Activity {
 
     private void loadApps() {
         if (appListBox == null) return;
+        lastAppsLoadMs = System.currentTimeMillis();
         final int gen = ++appLoadGen;
         if (appEntries.isEmpty()) {
             appListBox.removeAllViews();
@@ -3287,6 +3566,38 @@ public class MainActivity extends Activity {
         row.addView(texts, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams actionsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        actionsLp.setMargins(dp(8), 0, 0, 0);
+        row.addView(actions, actionsLp);
+
+        Button protect = new Button(this);
+        boolean isProtected = isProtectedPackage(e.pkg);
+        protect.setText(isProtected ? "🛡 Protected" : "Protect");
+        protect.setTextColor(isProtected ? accent : TEXT);
+        protect.setTextSize(12);
+        protect.setAllCaps(false);
+        protect.setBackground(ghostBg());
+        protect.setMinHeight(dp(42));
+        protect.setMinimumWidth(0);
+        protect.setPadding(dp(12), dp(6), dp(12), dp(6));
+        protect.setStateListAnimator(null);
+        pressFx(protect);
+        actions.addView(protect, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        protect.setOnClickListener(view -> {
+            boolean nowProtected = !isProtectedPackage(e.pkg);
+            setProtectedPackage(e.pkg, nowProtected);
+            protect.setText(nowProtected ? "🛡 Protected" : "Protect");
+            protect.setTextColor(nowProtected ? accent : TEXT);
+            Toast.makeText(this, nowProtected
+                    ? e.label + " is protected — Boost will not close it."
+                    : e.label + " is no longer protected.",
+                    Toast.LENGTH_SHORT).show();
+        });
+
         Button action = new Button(this);
         action.setText(e.system ? "App Info" : "Uninstall");
         action.setTextColor(e.system ? TEXT : RED);
@@ -3299,9 +3610,9 @@ public class MainActivity extends Activity {
         action.setStateListAnimator(null);
         pressFx(action);
         LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        alp.setMargins(dp(8), 0, 0, 0);
-        row.addView(action, alp);
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        alp.setMargins(0, dp(6), 0, 0);
+        actions.addView(action, alp);
         action.setOnClickListener(view -> {
             if (e.system) {
                 openSettings(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -3355,7 +3666,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
         rlp.setMargins(0, dp(10), 0, 0);
         c.addView(refresh, rlp);
-        refresh.setOnClickListener(view -> refreshDevice());
+        refresh.setOnClickListener(view -> refreshDevice(true));
     }
 
     private void setMonitor(String key, String value) {
@@ -3364,14 +3675,15 @@ public class MainActivity extends Activity {
     }
 
     private void updateMonitorValues(ActivityManager.MemoryInfo mi,
-                                     long freeStorage, long totalStorage) {
+                                     long freeStorage, long totalStorage,
+                                     boolean force) {
         if (monitorVals.isEmpty()) return;
         // Monitor throttle by device mode (v16: Low 8s, Mid 6s,
         // High 4s), so monitoring itself never adds lag.
         long nowMs = System.currentTimeMillis();
         long minGap = effectiveMode == DeviceMode.LOW ? 8000
                 : effectiveMode == DeviceMode.MID ? 6000 : 4000;
-        if (minGap > 0 && lastMonitorUpdateMs > 0
+        if (!force && minGap > 0 && lastMonitorUpdateMs > 0
                 && nowMs - lastMonitorUpdateMs < minGap) return;
         lastMonitorUpdateMs = nowMs;
         Intent batt = registerReceiver(null,
@@ -3451,7 +3763,7 @@ public class MainActivity extends Activity {
         historyListBox = new LinearLayout(this);
         historyListBox.setOrientation(LinearLayout.VERTICAL);
         c.addView(historyListBox);
-        Button boost = ghostButton("⚡  ONE-CLICK RAM + CPU BOOST", accent);
+        Button boost = ghostButton("Boost now", accent);
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
         blp.setMargins(0, dp(12), 0, 0);
@@ -3475,7 +3787,7 @@ public class MainActivity extends Activity {
         historyListBox.removeAllViews();
         String raw = prefs.getString("boost_history", "");
         if (raw.isEmpty()) {
-            TextView t = text("No boosts yet. Tap ONE-CLICK RAM + CPU BOOST and your "
+            TextView t = text("No boosts yet. Tap Boost now and your "
                     + "result will appear here.", 14, MUTED, false);
             t.setPadding(0, dp(10), 0, dp(4));
             historyListBox.addView(t);
@@ -3761,7 +4073,7 @@ public class MainActivity extends Activity {
 
     private void buildLicensesPage(LinearLayout root) {
         LinearLayout c = card(root);
-        sectionTitle(c, "Open Source Licenses", "FF Optimizer EV V1");
+        sectionTitle(c, "Open Source Licenses", "Heaven Society 2.0");
         Button back = ghostButton("‹  Back to Settings", accent);
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -3771,7 +4083,7 @@ public class MainActivity extends Activity {
 
         String body =
                 "About this app\n"
-                + "FF Optimizer EV V1 is written in original Java code for this "
+                + "Heaven Society Free Fire Booster 2.0 is written in Java code for this "
                 + "project and built with the Android SDK. No third-party "
                 + "libraries are bundled in this version. In particular, the "
                 + "Glide image loading library (com.github.bumptech.glide) is "

@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- HEAVEN SOCIETY logo: gold crown + HS monogram in a shield. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Deep navy rounded square -->
+    <path
+        android:fillColor="#0A0E16"
+        android:pathData="M18,4 L90,4 A14,14 0 0,1 104,18 L104,90 A14,14 0 0,1 90,104 L18,104 A14,14 0 0,1 4,90 L4,18 A14,14 0 0,1 18,4 Z" />
+    <!-- Shield -->
+    <path
+        android:fillColor="#111A2A"
+        android:strokeColor="#D4AF37"
+        android:strokeWidth="3"
+        android:pathData="M54,10 L86,22 L86,52 C86,76 72,90 54,99 C36,90 22,76 22,52 L22,22 Z" />
+    <!-- Crown -->
+    <path
+        android:fillColor="#D4AF37"
+        android:pathData="M38,32 L43,21 L54,29 L65,21 L70,32 L68,36 L40,36 Z" />
+    <!-- H -->
+    <path
+        android:fillColor="#F5D67B"
+        android:pathData="M31,44 L37,44 L37,56 L45,56 L45,44 L51,44 L51,74 L45,74 L45,62 L37,62 L37,74 L31,74 Z" />
+    <!-- S -->
+    <path
+        android:strokeColor="#F5D67B"
+        android:strokeWidth="6"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M73,50 C70,43 58,43 58,51 C58,59 74,57 74,65 C74,74 60,75 57,68" />
+</vector>

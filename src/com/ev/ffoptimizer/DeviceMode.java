@@ -5,8 +5,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 /**
- * Separate Low / Mid / High end device modes, shared by MainActivity and
- * the overlay. Auto-detection uses total RAM, Android's low-RAM flag and
+ * Separate Low / Mid / High end device modes, used by MainActivity. Auto-detection uses total RAM, Android's low-RAM flag and
  * CPU cores; the user's manual choice (Auto/Low/Mid/High) is saved and
  * always wins over auto-detection.
  *

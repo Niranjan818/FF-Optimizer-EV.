@@ -131,7 +131,6 @@ public class MainActivity extends Activity {
     private TextView tileBattery, tileBatterySub, tileTemp, tileTempSub;
     private TextView tileRefresh, tileRefreshSub, tileDisplay, tileDisplaySub;
     private TextView tileCpu, tileCpuSub, tileAndroid, tileAndroidSub;
-    private Button overlayBtn;
     private Button fpsBtn;
     private TextView fpsResult;
     private FpsTestView fpsAnim;
@@ -244,17 +243,12 @@ public class MainActivity extends Activity {
     private boolean gamingSuppress = false;
     private TextView gamingStatus;
     private LinearLayout gamingGrantBox;
-    private Button grantDndBtn, grantOverlayBtn, grantWriteBtn;
+    private Button grantDndBtn, grantWriteBtn;
 
     private TextView battLevelV, battLevelS, battTempV, battTempS;
     private TextView battVoltV, battVoltS, battCurrV, battCurrS;
     private TextView battWattV, battWattS, battHealthV, battHealthS;
     private TextView battStateText;
-
-    private int overlayPos = 0;   // 0 = top-left, 1 = top-right
-    private int overlaySize = 0;  // 0 = small, 1 = large
-    private final List<Button> overlayPosButtons = new ArrayList<>();
-    private final List<Button> overlaySizeButtons = new ArrayList<>();
 
     private int sensStyle = 1;    // 0 Rush, 1 Balanced, 2 Sniper
     private int sensDpi = 440;
@@ -298,8 +292,8 @@ public class MainActivity extends Activity {
         accent2 = ACCENT_PALETTES[accentIdx][1];
         darkOnAccent = ACCENT_PALETTES[accentIdx][2];
         selectedTab = Math.max(0, Math.min(5, prefs.getInt("tab", 0)));
-        overlayPos = prefs.getInt("overlay_pos", 0);
-        overlaySize = prefs.getInt("overlay_size", 0);
+        // v17: FPS overlay removed (lag) — clear its old saved settings.
+        prefs.edit().remove("overlay_pos").remove("overlay_size").apply();
         sensStyle = Math.max(0, Math.min(2, prefs.getInt("sens_style", 1)));
         sensDpi = Math.max(320, Math.min(640, prefs.getInt("sens_dpi",
                 getResources().getDisplayMetrics().densityDpi)));
@@ -326,7 +320,6 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (gauge != null) refreshDevice();
-        updateOverlayBtn();
         refreshUsageUi();
         updateGamingGrants();
         updateFfBatteryButton();
@@ -767,8 +760,8 @@ public class MainActivity extends Activity {
         });
         TextView gpNote = text("Game Priority: two-pass background-app close, this app trims its own "
                 + "cache/icons and stops its animations, DND + longer screen timeout if permitted, "
-                + "FPS overlay auto-starts if permitted (turn it OFF in HUD for the "
-                + "smoothest game), then Free Fire launches last.\n"
+                + "then Free Fire launches last. No overlay runs over the game, "
+                + "so gameplay stays smooth.\n"
                 + "Honest limit: Android does not let one app raise another app's CPU priority "
                 + "without root. This frees RAM/CPU and stops interruptions instead — no fake "
                 + "FPS or performance-percentage claims.", 12, MUTED, false);
@@ -890,7 +883,7 @@ public class MainActivity extends Activity {
         buildGamingCard(homeRoot);
         buildBatteryCard(homeRoot);
 
-        // ---- Gaming HUD page: real values + FPS overlay + FPS test ----
+        // ---- Gaming HUD page: real values + FPS test ----
         LinearLayout hudCard = card(hudRoot);
         sectionTitle(hudCard, "Gaming HUD",
                 "Real live readings only — no fake FPS numbers. "
@@ -906,24 +899,9 @@ public class MainActivity extends Activity {
         hudCard.addView(hudPreview, hplp);
 
         LinearLayout liveCard = card(hudRoot);
-        sectionTitle(liveCard, "FPS overlay",
-                "Current FPS shown over the game in a small pill.");
-
-        overlayBtn = ghostButton("🎞  Turn FPS overlay ON", accent);
-        LinearLayout.LayoutParams ovlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        ovlp.setMargins(0, dp(12), 0, 0);
-        liveCard.addView(overlayBtn, ovlp);
-        overlayBtn.setOnClickListener(view -> toggleOverlay());
-        TextView ovNote = text("The pill shows current display FPS measured by the overlay, with free RAM % and temperature. "
-                + "Exact in-game FPS cannot be read from outside the game, so this shows how smoothly the screen is running. "
-                + "It does not touch or block the game. The first time, Android will ask for 'display over other apps' permission — "
-                + "allow it for FF Optimizer EV V1 in settings, then come back and turn it ON. "
-                + "To stop it, press the button here or 'Stop' in the notification.",
-                12, MUTED, false);
-        ovNote.setPadding(dp(2), dp(7), dp(2), 0);
-        liveCard.addView(ovNote);
-        buildOverlaySettings(liveCard);
+        sectionTitle(liveCard, "FPS test",
+                "Measure this phone's display frame rate inside the app. "
+                + "Nothing runs over the game, so there is no overlay lag.");
 
         fpsBtn = ghostButton("🎞  Run FPS test (5 seconds)", accent);
         LinearLayout.LayoutParams fblp = new LinearLayout.LayoutParams(
@@ -1663,24 +1641,6 @@ public class MainActivity extends Activity {
                 appendLog("Could not set screen timeout.");
             }
 
-            // 5. Game Priority: auto-start the lightweight FPS overlay
-            //    (its pill also keeps the screen on while it runs).
-            if (priority && launchAfter) {
-                if (OverlayService.running) {
-                    appendLog("✓ FPS overlay is already ON.");
-                } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M
-                        || Settings.canDrawOverlays(this)) {
-                    runOnUiThread(this::startOverlayService);
-                    appendLog("✓ FPS overlay auto-started — current FPS will show "
-                            + "over the game, and the screen stays on while it runs.");
-                } else {
-                    appendLog("FPS overlay permission is not given, so it was not "
-                            + "auto-started. Allow 'display over other apps' from "
-                            + "the HUD tab once, and Game Priority will start it "
-                            + "automatically.");
-                }
-            }
-
             System.gc();
             try { Thread.sleep(900); } catch (InterruptedException ignored) {}
             System.gc();
@@ -1868,41 +1828,6 @@ public class MainActivity extends Activity {
             styleChip(problemButtons.get(i), i == selectedProblem);
         }
         tipText.setText(PROBLEM_TIPS[selectedProblem]);
-    }
-
-    // ---------- FPS overlay ----------
-
-    private void updateOverlayBtn() {
-        if (overlayBtn == null) return;
-        overlayBtn.setText(OverlayService.running
-                ? "🎞  Turn FPS overlay OFF"
-                : "🎞  Turn FPS overlay ON");
-    }
-
-    private void toggleOverlay() {
-        if (OverlayService.running) {
-            stopService(new Intent(this, OverlayService.class));
-            OverlayService.running = false;
-            updateOverlayBtn();
-            Toast.makeText(this, "FPS overlay turned OFF.", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
-                && !Settings.canDrawOverlays(this)) {
-            Toast.makeText(this,
-                    "First give the 'display over other apps' permission: allow FF Optimizer EV V1 in settings, then come back.",
-                    Toast.LENGTH_LONG).show();
-            try {
-                startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:" + getPackageName())));
-            } catch (Exception e) {
-                openSettings(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, null);
-            }
-            return;
-        }
-        startOverlayService();
-        Toast.makeText(this, "FPS overlay ON! Open the game and you will see current FPS on top.",
-                Toast.LENGTH_LONG).show();
     }
 
     // ---------- FPS run test (real display frame measurement) ----------
@@ -2523,17 +2448,17 @@ public class MainActivity extends Activity {
     private String modeBoostNote() {
         switch (effectiveMode) {
             case DeviceMode.LOW:
-                return "Stronger two-pass boost, lighter overlay, no "
+                return "Stronger two-pass boost, no overlay, no "
                         + "animations. In Free Fire use Graphics: Smooth, "
                         + "High FPS: High (Normal if it still lags/heats), "
                         + "Shadow / High Res / Effects: Off.";
             case DeviceMode.HIGH:
-                return "Light animations and light overlay. In Free Fire you "
+                return "Light animations and no overlay. In Free Fire you "
                         + "can try Graphics: Standard/Ultra and High FPS: "
                         + "High/Ultra, and set the phone refresh rate to max "
                         + "— only suggestions, lower them if it heats up.";
             default:
-                return "Two-pass balanced boost and light overlay. In Free Fire use "
+                return "Two-pass balanced boost and no overlay. In Free Fire use "
                         + "Graphics: Smooth, High FPS: High, Shadow / "
                         + "High Res: Off, Effects: Low/Off.";
         }
@@ -2561,7 +2486,7 @@ public class MainActivity extends Activity {
                         + "High FPS: High/Ultra (suggestions — lower if "
                         + "it heats)\n"
                         + "• Shadow: Off (enemies are easier to see)\n"
-                        + "• Game Priority + FPS overlay for steady frames";
+                        + "• Game Priority for steady frames (no overlay lag)";
             default:
                 return "⚖ Mid-end balanced gameplay tips:\n"
                         + "• Free Fire: Graphics Smooth "
@@ -2624,8 +2549,6 @@ public class MainActivity extends Activity {
         lastMonitorUpdateMs = 0;
         updateDeviceModeUi();
         refreshDevice();
-        // Re-apply mode pill settings if the overlay is running.
-        if (OverlayService.running) startOverlayService();
         Toast.makeText(this, "Device mode: "
                 + DeviceMode.name(effectiveMode)
                 + (value == DeviceMode.AUTO ? " (auto)" : ""),
@@ -2651,8 +2574,8 @@ public class MainActivity extends Activity {
 
     /** Concise per-mode lag-fix tips (v16). */
     private String lagFixText() {
-        String common = "\n• FPS overlay OFF = smoothest. If you use it, "
-                + "keep Small size — it is extra light now\n"
+        String common = "\n• No FPS overlay runs over the game now, "
+                + "so that lag source is gone\n"
                 + "• Restart the phone if it has not restarted in days\n"
                 + "• Pause downloads/updates; stable Wi-Fi beats weak data\n"
                 + "• Do not play while charging if the phone heats";
@@ -2681,7 +2604,7 @@ public class MainActivity extends Activity {
         LinearLayout c = card(root);
         sectionTitle(c, "🛠 Lag Fix — smooth gameplay",
                 "Little lag on any phone class: this app now uses less "
-                + "RAM/CPU itself (lighter overlay, fewer animations, "
+                + "RAM/CPU itself (no overlay, fewer animations, "
                 + "two-pass boost in every mode). These tips help more:");
         lagFixTips = text(lagFixText(), 13, TEXT, false);
         lagFixTips.setBackground(rounded(CARD2, 14, BORDER, 1));
@@ -2698,7 +2621,7 @@ public class MainActivity extends Activity {
     private void buildGamingCard(LinearLayout parent) {
         LinearLayout cardLayout = card(parent);
         sectionTitle(cardLayout, "🎮 Gaming Mode",
-                "Turn ON: DND + overlay + screen timeout + RAM boost, all in one tap.");
+                "Turn ON: DND + screen timeout + RAM boost, all in one tap.");
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -2727,9 +2650,8 @@ public class MainActivity extends Activity {
         grantNote.setPadding(dp(2), dp(10), dp(2), dp(2));
         gamingGrantBox.addView(grantNote);
         grantDndBtn = ghostButton("Give DND permission", TEXT);
-        grantOverlayBtn = ghostButton("Give overlay permission", TEXT);
         grantWriteBtn = ghostButton("Give screen timeout permission", TEXT);
-        Button[] grants = {grantDndBtn, grantOverlayBtn, grantWriteBtn};
+        Button[] grants = {grantDndBtn, grantWriteBtn};
         for (Button g : grants) {
             LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -2738,14 +2660,6 @@ public class MainActivity extends Activity {
         }
         grantDndBtn.setOnClickListener(view ->
                 openSettings(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS, null));
-        grantOverlayBtn.setOnClickListener(view -> {
-            try {
-                startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:" + getPackageName())));
-            } catch (Exception e) {
-                openSettings(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, null);
-            }
-        });
         grantWriteBtn.setOnClickListener(view -> {
             try {
                 startActivity(new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS,
@@ -2775,24 +2689,11 @@ public class MainActivity extends Activity {
         NotificationManager nm = (NotificationManager)
                 getSystemService(Context.NOTIFICATION_SERVICE);
         boolean dndOk = nm != null && nm.isNotificationPolicyAccessGranted();
-        boolean overlayOk = Build.VERSION.SDK_INT < Build.VERSION_CODES.M
-                || Settings.canDrawOverlays(this);
         boolean writeOk = Settings.System.canWrite(this);
         grantDndBtn.setVisibility(dndOk ? View.GONE : View.VISIBLE);
-        grantOverlayBtn.setVisibility(overlayOk ? View.GONE : View.VISIBLE);
         grantWriteBtn.setVisibility(writeOk ? View.GONE : View.VISIBLE);
-        gamingGrantBox.setVisibility(!dndOk || !overlayOk || !writeOk
+        gamingGrantBox.setVisibility(!dndOk || !writeOk
                 ? View.VISIBLE : View.GONE);
-    }
-
-    private void startOverlayService() {
-        Intent svc = new Intent(this, OverlayService.class);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(svc);
-        } else {
-            startService(svc);
-        }
-        if (overlayBtn != null) overlayBtn.postDelayed(this::updateOverlayBtn, 600);
     }
 
     private void setGamingMode(boolean on) {
@@ -2816,15 +2717,7 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 appendLog("✗ Could not set DND, skipped.");
             }
-            // 2. Overlay
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M
-                    || Settings.canDrawOverlays(this)) {
-                startOverlayService();
-                appendLog("✓ FPS overlay is ON — current FPS will show on top.");
-            } else {
-                appendLog("✗ No overlay permission, skipped. Allow it with the button below.");
-            }
-            // 3. Screen timeout
+            // 2. Screen timeout
             try {
                 if (Settings.System.canWrite(this)) {
                     Settings.System.putInt(getContentResolver(),
@@ -2839,7 +2732,7 @@ public class MainActivity extends Activity {
             updateGamingGrants();
             gamingStatus.setText("Gaming Mode ON — open the game after the boost finishes.");
             gamingStatus.setTextColor(accent);
-            // 4. RAM boost (keep the step log above)
+            // 3. RAM boost (keep the step log above)
             if (boosting) {
                 appendLog("RAM boost is already running. Gaming Mode will be ready when it finishes.");
             } else {
@@ -2849,14 +2742,6 @@ public class MainActivity extends Activity {
             }
         } else {
             appendLog("🎮 Turning Gaming Mode OFF…");
-            if (OverlayService.running) {
-                stopService(new Intent(this, OverlayService.class));
-                OverlayService.running = false;
-                updateOverlayBtn();
-                appendLog("✓ Overlay turned OFF.");
-            } else {
-                appendLog("Overlay was already OFF.");
-            }
             try {
                 NotificationManager nm = (NotificationManager)
                         getSystemService(Context.NOTIFICATION_SERVICE);
@@ -2994,77 +2879,6 @@ public class MainActivity extends Activity {
         battHealthV.setTextSize(16);
         battHealthS.setText(health == BatteryManager.BATTERY_HEALTH_GOOD
                 ? "No problem" : "Please check");
-    }
-
-    // ---------- Overlay settings ----------
-
-    private void buildOverlaySettings(LinearLayout parent) {
-        TextView posLabel = text("Overlay position", 13, TEXT, true);
-        posLabel.setPadding(dp(2), dp(14), 0, dp(6));
-        parent.addView(posLabel);
-        LinearLayout posRow = new LinearLayout(this);
-        posRow.setOrientation(LinearLayout.HORIZONTAL);
-        String[] posLabels = {"⬅ Top-left", "Top-right ➡"};
-        for (int i = 0; i < posLabels.length; i++) {
-            final int idx = i;
-            Button b = chip(posLabels[i]);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            lp.setMargins(dp(3), 0, dp(3), 0);
-            posRow.addView(b, lp);
-            overlayPosButtons.add(b);
-            b.setOnClickListener(view -> {
-                overlayPos = idx;
-                prefs.edit().putInt("overlay_pos", idx).apply();
-                updateOverlaySettingChips();
-                applyOverlaySettingsChange();
-            });
-        }
-        parent.addView(posRow);
-
-        TextView sizeLabel = text("Overlay size", 13, TEXT, true);
-        sizeLabel.setPadding(dp(2), dp(12), 0, dp(6));
-        parent.addView(sizeLabel);
-        LinearLayout sizeRow = new LinearLayout(this);
-        sizeRow.setOrientation(LinearLayout.HORIZONTAL);
-        String[] sizeLabels = {"Small", "Large"};
-        for (int i = 0; i < sizeLabels.length; i++) {
-            final int idx = i;
-            Button b = chip(sizeLabels[i]);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            lp.setMargins(dp(3), 0, dp(3), 0);
-            sizeRow.addView(b, lp);
-            overlaySizeButtons.add(b);
-            b.setOnClickListener(view -> {
-                overlaySize = idx;
-                prefs.edit().putInt("overlay_size", idx).apply();
-                updateOverlaySettingChips();
-                applyOverlaySettingsChange();
-            });
-        }
-        parent.addView(sizeRow);
-        updateOverlaySettingChips();
-    }
-
-    private void updateOverlaySettingChips() {
-        for (int i = 0; i < overlayPosButtons.size(); i++) {
-            styleChip(overlayPosButtons.get(i), i == overlayPos);
-        }
-        for (int i = 0; i < overlaySizeButtons.size(); i++) {
-            styleChip(overlaySizeButtons.get(i), i == overlaySize);
-        }
-    }
-
-    private void applyOverlaySettingsChange() {
-        if (OverlayService.running) {
-            // Re-starting the service makes it re-read prefs and re-place the pill.
-            startOverlayService();
-            Toast.makeText(this, "Overlay settings applied.", Toast.LENGTH_SHORT).show();
-        } else {
-            Toast.makeText(this, "Saved. These settings will apply when you turn the overlay ON.",
-                    Toast.LENGTH_SHORT).show();
-        }
     }
 
     // ---------- Sensitivity helper (advice only) ----------

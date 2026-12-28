@@ -1,17 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.ev.ffoptimizer"
-    android:versionCode="16"
+    android:versionCode="17"
     android:versionName="1.0">
 
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34" />
 
     <!-- RAM boost: close background processes of other apps -->
     <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
-    <!-- FPS overlay (user grants it in system settings) -->
-    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <!-- Monitor page: show connection type (Wi-Fi / mobile data) only -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Bloatware/app manager: see installed packages to list them.
@@ -49,13 +45,5 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <service
-            android:name=".OverlayService"
-            android:exported="false"
-            android:foregroundServiceType="specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="User-started FPS overlay showing current display FPS, free RAM and battery temperature while gaming" />
-        </service>
     </application>
 </manifest>
